@@ -135,3 +135,64 @@ export interface DecryptedHealthRecord {
   createdAt: string;
   versions: DecryptedHealthRecordVersion[];
 }
+
+export type AuditAction =
+  'READ' | 'WRITE' | 'SHRED' | 'KEY_GRANT' | 'KEY_REVOKE' | 'KEY_ROTATE' | 'RECOVERY' | 'DENIED';
+
+export interface AuditEntrySummary {
+  id: string;
+  tenantId: string;
+  sequenceNumber: number;
+  actorMemberId: string | null;
+  actorRoleCapability: RoleCapability | null;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  outcome: string;
+  prevHash: string;
+  entryHash: string;
+  createdAt: string;
+}
+
+export interface SignedAuditCheckpoint {
+  tenantId: string;
+  sequenceNumber: number;
+  entryHash: string;
+  timestamp: string;
+  signatureBase64: string;
+  publicKeyBase64: string;
+}
+
+export interface AuditEntriesResponse {
+  entries: AuditEntrySummary[];
+  latestCheckpoint: SignedAuditCheckpoint | null;
+}
+
+export interface AuditVerificationResult {
+  valid: boolean;
+  chainValid: boolean;
+  checkpointValid: boolean;
+  entryCount: number;
+  latestSequenceNumber: number;
+  latestEntryHash: string | null;
+  brokenSequenceNumber: number | null;
+  checkpoint: SignedAuditCheckpoint | null;
+  issues: string[];
+}
+
+export type TamperAuditMode = 'single-row' | 'full-chain-rewrite';
+
+export interface TamperAuditInput {
+  mode: TamperAuditMode;
+  sequenceNumber?: number;
+  newOutcome?: string;
+  newAction?: string;
+}
+
+export interface TamperAuditResult {
+  tampered: boolean;
+  mode: TamperAuditMode;
+  tenantId: string;
+  sequenceNumber: number;
+  rewrittenCount: number;
+}

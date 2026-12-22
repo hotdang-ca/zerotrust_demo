@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
+import type { AuditEntryRecord, AuditService } from '../audit/audit-service.js';
 import { authenticateRequest } from '../auth/middleware.js';
 import { withTenantTransaction } from '../db/pool.js';
 
@@ -88,6 +89,7 @@ async function fetchRecordVersions(
 export function registerHealthRecordRoutes(
   app: FastifyInstance,
   appPool: Pool,
+  auditService: AuditService,
   jwtSecret: string,
 ): void {
   app.post<{ Body: CreateHealthRecordBody }>('/health-records', async (request, reply) => {
@@ -95,6 +97,7 @@ export function registerHealthRecordRoutes(
     if (!auth) return;
 
     if (auth.roleCapability !== 'RecordHolder') {
+      await auditService.recordDenied(auth, 'HealthRecord', request.body?.id ?? null);
       return reply.code(403).send({ error: 'Only RecordHolders may create HealthRecords' });
     }
 
@@ -150,13 +153,24 @@ export function registerHealthRecordRoutes(
         [versionId, auth.tenantId, body.id, body.ciphertext, body.iv, auth.sub],
       );
 
-      return { status: 201 as const, record: toRecordDto(recordRows[0]!, versionRows) };
+      const auditEntry = await auditService.appendInTransaction(client, {
+        tenantId: auth.tenantId,
+        actorMemberId: auth.sub,
+        actorRoleCapability: auth.roleCapability,
+        action: 'WRITE',
+        targetType: 'HealthRecord',
+        targetId: recordRows[0]!.id,
+        outcome: 'ALLOWED',
+      });
+
+      return { status: 201 as const, record: toRecordDto(recordRows[0]!, versionRows), auditEntry };
     });
 
     if (result.status !== 201) {
       return reply.code(result.status).send({ error: result.error });
     }
 
+    auditService.commitCheckpoint(result.auditEntry);
     return reply.code(201).send(result.record);
   });
 
@@ -165,6 +179,7 @@ export function registerHealthRecordRoutes(
     if (!auth) return;
 
     if (auth.roleCapability !== 'RecordHolder') {
+      await auditService.recordDenied(auth, 'HealthRecord');
       return reply.code(403).send({ error: 'Only RecordHolders may search HealthRecords' });
     }
 
@@ -173,38 +188,54 @@ export function registerHealthRecordRoutes(
       return reply.code(400).send({ error: 'blindIndex query parameter is required' });
     }
 
-    const records = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
-      const { rows: recordRows } = await client.query<HealthRecordRow>(
-        `SELECT id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at
-         FROM health_records
-         WHERE employee_blind_index = $1
-         ORDER BY created_at ASC`,
-        [blindIndex],
-      );
+    const { records, auditEntry } = await withTenantTransaction(
+      appPool,
+      auth.tenantId,
+      async (client) => {
+        const { rows: recordRows } = await client.query<HealthRecordRow>(
+          `SELECT id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at
+           FROM health_records
+           WHERE employee_blind_index = $1
+           ORDER BY created_at ASC`,
+          [blindIndex],
+        );
 
-      if (recordRows.length === 0) {
-        return [];
-      }
+        let mappedRecords: ReturnType<typeof toRecordDto>[] = [];
+        if (recordRows.length > 0) {
+          const recordIds = recordRows.map((r) => r.id);
+          const { rows: versionRows } = await client.query<HealthRecordVersionRow>(
+            `SELECT id, health_record_id, version_number, ciphertext, iv, created_by_member_id, created_at
+             FROM health_record_versions
+             WHERE health_record_id = ANY($1::uuid[])
+             ORDER BY version_number ASC`,
+            [recordIds],
+          );
 
-      const recordIds = recordRows.map((r) => r.id);
-      const { rows: versionRows } = await client.query<HealthRecordVersionRow>(
-        `SELECT id, health_record_id, version_number, ciphertext, iv, created_by_member_id, created_at
-         FROM health_record_versions
-         WHERE health_record_id = ANY($1::uuid[])
-         ORDER BY version_number ASC`,
-        [recordIds],
-      );
+          const versionsByRecord = new Map<string, HealthRecordVersionRow[]>();
+          for (const v of versionRows) {
+            const list = versionsByRecord.get(v.health_record_id) ?? [];
+            list.push(v);
+            versionsByRecord.set(v.health_record_id, list);
+          }
 
-      const versionsByRecord = new Map<string, HealthRecordVersionRow[]>();
-      for (const v of versionRows) {
-        const list = versionsByRecord.get(v.health_record_id) ?? [];
-        list.push(v);
-        versionsByRecord.set(v.health_record_id, list);
-      }
+          mappedRecords = recordRows.map((r) => toRecordDto(r, versionsByRecord.get(r.id) ?? []));
+        }
 
-      return recordRows.map((r) => toRecordDto(r, versionsByRecord.get(r.id) ?? []));
-    });
+        const entry = await auditService.appendInTransaction(client, {
+          tenantId: auth.tenantId,
+          actorMemberId: auth.sub,
+          actorRoleCapability: auth.roleCapability,
+          action: 'READ',
+          targetType: 'HealthRecord',
+          targetId: null,
+          outcome: 'ALLOWED',
+        });
 
+        return { records: mappedRecords, auditEntry: entry };
+      },
+    );
+
+    auditService.commitCheckpoint(auditEntry);
     return reply.send({ records });
   });
 
@@ -213,10 +244,11 @@ export function registerHealthRecordRoutes(
     if (!auth) return;
 
     if (auth.roleCapability !== 'RecordHolder') {
+      await auditService.recordDenied(auth, 'HealthRecord', request.params.id);
       return reply.code(403).send({ error: 'Only RecordHolders may read HealthRecords' });
     }
 
-    const record = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
+    const result = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
       const { rows: recordRows } = await client.query<HealthRecordRow>(
         `SELECT id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at
          FROM health_records
@@ -226,19 +258,39 @@ export function registerHealthRecordRoutes(
       );
 
       if (recordRows.length === 0) {
-        return null;
+        const auditEntry = await auditService.appendInTransaction(client, {
+          tenantId: auth.tenantId,
+          actorMemberId: auth.sub,
+          actorRoleCapability: auth.roleCapability,
+          action: 'DENIED',
+          targetType: 'HealthRecord',
+          targetId: request.params.id,
+          outcome: 'DENIED',
+        });
+        return { record: null, auditEntry };
       }
 
       const versionRows = await fetchRecordVersions(client, request.params.id);
+      const auditEntry = await auditService.appendInTransaction(client, {
+        tenantId: auth.tenantId,
+        actorMemberId: auth.sub,
+        actorRoleCapability: auth.roleCapability,
+        action: 'READ',
+        targetType: 'HealthRecord',
+        targetId: request.params.id,
+        outcome: 'ALLOWED',
+      });
 
-      return toRecordDto(recordRows[0]!, versionRows);
+      return { record: toRecordDto(recordRows[0]!, versionRows), auditEntry };
     });
 
-    if (!record) {
+    auditService.commitCheckpoint(result.auditEntry);
+
+    if (!result.record) {
       return reply.code(404).send({ error: 'HealthRecord not found' });
     }
 
-    return reply.send(record);
+    return reply.send(result.record);
   });
 
   app.post<{ Params: HealthRecordParams; Body: AppendVersionBody }>(
@@ -248,6 +300,7 @@ export function registerHealthRecordRoutes(
       if (!auth) return;
 
       if (auth.roleCapability !== 'RecordHolder') {
+        await auditService.recordDenied(auth, 'HealthRecord', request.params.id);
         return reply
           .code(403)
           .send({ error: 'Only RecordHolders may append HealthRecordVersions' });
@@ -276,12 +329,25 @@ export function registerHealthRecordRoutes(
         );
 
         if (recordRows.length === 0) {
-          return { status: 404 as const, error: 'HealthRecord not found' };
+          const auditEntry = await auditService.appendInTransaction(client, {
+            tenantId: auth.tenantId,
+            actorMemberId: auth.sub,
+            actorRoleCapability: auth.roleCapability,
+            action: 'DENIED',
+            targetType: 'HealthRecord',
+            targetId: request.params.id,
+            outcome: 'DENIED',
+          });
+          return { status: 404 as const, error: 'HealthRecord not found', auditEntry };
         }
 
         const recordRow = recordRows[0]!;
         if (recordRow.shredded_at || !recordRow.wrapped_dek) {
-          return { status: 409 as const, error: 'Cannot version a shredded HealthRecord' };
+          return {
+            status: 409 as const,
+            error: 'Cannot version a shredded HealthRecord',
+            auditEntry: null as AuditEntryRecord | null,
+          };
         }
 
         const { rows: maxRows } = await client.query<{ max_version: number }>(
@@ -295,6 +361,7 @@ export function registerHealthRecordRoutes(
           return {
             status: 409 as const,
             error: `Version conflict: expected version ${expectedVersion}`,
+            auditEntry: null as AuditEntryRecord | null,
           };
         }
 
@@ -316,9 +383,22 @@ export function registerHealthRecordRoutes(
         );
 
         const versionRows = await fetchRecordVersions(client, recordRow.id);
+        const auditEntry = await auditService.appendInTransaction(client, {
+          tenantId: auth.tenantId,
+          actorMemberId: auth.sub,
+          actorRoleCapability: auth.roleCapability,
+          action: 'WRITE',
+          targetType: 'HealthRecord',
+          targetId: recordRow.id,
+          outcome: 'ALLOWED',
+        });
 
-        return { status: 201 as const, record: toRecordDto(recordRow, versionRows) };
+        return { status: 201 as const, record: toRecordDto(recordRow, versionRows), auditEntry };
       });
+
+      if (result.auditEntry) {
+        auditService.commitCheckpoint(result.auditEntry);
+      }
 
       if (result.status !== 201) {
         return reply.code(result.status).send({ error: result.error });

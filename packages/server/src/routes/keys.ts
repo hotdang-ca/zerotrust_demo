@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
+import type { AuditEntryRecord, AuditService } from '../audit/audit-service.js';
 import { authenticateRequest } from '../auth/middleware.js';
 import { withTenantTransaction } from '../db/pool.js';
 import type { RoleCapability } from '../types.js';
@@ -11,12 +12,18 @@ interface GrantVaultKeyBody {
   wrappedVaultBundle?: string;
 }
 
-export function registerKeyRoutes(app: FastifyInstance, appPool: Pool, jwtSecret: string): void {
+export function registerKeyRoutes(
+  app: FastifyInstance,
+  appPool: Pool,
+  auditService: AuditService,
+  jwtSecret: string,
+): void {
   app.get('/keys/vault', async (request, reply) => {
     const auth = authenticateRequest(request, reply, jwtSecret);
     if (!auth) return;
 
     if (auth.roleCapability !== 'RecordHolder') {
+      await auditService.recordDenied(auth, 'TenantVaultKey');
       return reply.code(403).send({ error: 'Only RecordHolders may access the Tenant Vault Key' });
     }
 
@@ -49,6 +56,7 @@ export function registerKeyRoutes(app: FastifyInstance, appPool: Pool, jwtSecret
     if (!auth) return;
 
     if (auth.roleCapability !== 'RecordHolder') {
+      await auditService.recordDenied(auth, 'TenantVaultKey', request.body?.targetMemberId ?? null);
       return reply.code(403).send({ error: 'Only RecordHolders may grant Vault Key access' });
     }
 
@@ -152,17 +160,32 @@ export function registerKeyRoutes(app: FastifyInstance, appPool: Pool, jwtSecret
         [randomUUID(), auth.tenantId, body.epoch, target.id, body.wrappedVaultBundle],
       );
 
+      const auditEntry = await auditService.appendInTransaction(client, {
+        tenantId: auth.tenantId,
+        actorMemberId: auth.sub,
+        actorRoleCapability: auth.roleCapability,
+        action: 'KEY_GRANT',
+        targetType: 'Member',
+        targetId: target.id,
+        outcome: 'ALLOWED',
+      });
+
       return {
         status: 201 as const,
         grant: {
           memberId: target.id,
           epoch: body.epoch,
         },
+        auditEntry: auditEntry as AuditEntryRecord | null,
       };
     });
 
     if (result.status !== 201) {
       return reply.code(result.status).send({ error: result.error });
+    }
+
+    if (result.auditEntry) {
+      auditService.commitCheckpoint(result.auditEntry);
     }
 
     return reply.code(201).send(result.grant);

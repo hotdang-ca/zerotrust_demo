@@ -1,7 +1,14 @@
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
+import { AuditService } from './audit/audit-service.js';
+import { ExternalCheckpointStore } from './audit/checkpoint-store.js';
+import { registerAuditRoutes } from './routes/audit.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerDemoRoutes } from './routes/demo.js';
 import { registerEmployeeRoutes } from './routes/employees.js';
 import { registerHealthRecordRoutes } from './routes/health-records.js';
 import { registerKeyRoutes } from './routes/keys.js';
@@ -11,7 +18,11 @@ import { registerRoleRoutes } from './routes/roles.js';
 
 export interface AppOptions {
   appPool: Pool;
+  adminPool?: Pool;
   jwtSecret: string;
+  checkpointFilePath?: string;
+  checkpointStore?: ExternalCheckpointStore;
+  demoMode?: boolean;
 }
 
 export function buildApp(options: AppOptions): FastifyInstance {
@@ -26,16 +37,29 @@ export function buildApp(options: AppOptions): FastifyInstance {
   });
 
   const { appPool, jwtSecret } = options;
+  const checkpointStore =
+    options.checkpointStore ??
+    new ExternalCheckpointStore({
+      filePath:
+        options.checkpointFilePath ??
+        join(tmpdir(), `zerotrust-checkpoints-${randomUUID()}.ndjson`),
+    });
+  const auditService = new AuditService(appPool, checkpointStore);
 
   app.get('/health', async () => ({ ok: true }));
 
   registerOnboardingRoutes(app, appPool);
   registerAuthRoutes(app, appPool, jwtSecret);
-  registerKeyRoutes(app, appPool, jwtSecret);
+  registerKeyRoutes(app, appPool, auditService, jwtSecret);
   registerRoleRoutes(app, appPool, jwtSecret);
   registerMemberRoutes(app, appPool, jwtSecret);
   registerEmployeeRoutes(app, appPool, jwtSecret);
-  registerHealthRecordRoutes(app, appPool, jwtSecret);
+  registerHealthRecordRoutes(app, appPool, auditService, jwtSecret);
+  registerAuditRoutes(app, auditService, jwtSecret);
+
+  if (options.demoMode === true && options.adminPool) {
+    registerDemoRoutes(app, options.adminPool, jwtSecret);
+  }
 
   return app;
 }

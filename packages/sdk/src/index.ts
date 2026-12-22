@@ -24,6 +24,10 @@ export {
   wrapVaultBundleWithRecoveryKey,
 } from './crypto/vault.js';
 export type {
+  AuditAction,
+  AuditEntriesResponse,
+  AuditEntrySummary,
+  AuditVerificationResult,
   AuthenticatedSession,
   CreateEmployeeInput,
   CreateHealthRecordInput,
@@ -41,6 +45,10 @@ export type {
   RecoveryShare,
   RoleCapability,
   RoleSummary,
+  SignedAuditCheckpoint,
+  TamperAuditInput,
+  TamperAuditMode,
+  TamperAuditResult,
   TenantSummary,
   TenantVaultBundle,
   VaultKeyGrantResult,

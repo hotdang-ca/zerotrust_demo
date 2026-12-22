@@ -17,6 +17,8 @@ import { ClientAsymmetricKeyProvider, type KeyWrappingProvider } from './crypto/
 import { splitSecret } from './crypto/shamir.js';
 import { generateVaultBundle, wrapVaultBundleWithRecoveryKey } from './crypto/vault.js';
 import type {
+  AuditEntriesResponse,
+  AuditVerificationResult,
   AuthenticatedSession,
   CreateEmployeeInput,
   CreateHealthRecordInput,
@@ -31,6 +33,8 @@ import type {
   PreparedMemberCredentials,
   RoleCapability,
   RoleSummary,
+  TamperAuditInput,
+  TamperAuditResult,
   TenantSummary,
   TenantVaultBundle,
   VaultKeyGrantResult,
@@ -466,5 +470,27 @@ export class ZeroTrustClient {
     });
 
     return this.decryptRecord(updated, vaultBundle);
+  }
+
+  async listAuditEntries(): Promise<AuditEntriesResponse> {
+    return requestJson<AuditEntriesResponse>(this.baseUrl, '/audit', {
+      method: 'GET',
+      headers: this.authHeaders(),
+    });
+  }
+
+  async verifyAuditChain(): Promise<AuditVerificationResult> {
+    return requestJson<AuditVerificationResult>(this.baseUrl, '/audit/verify', {
+      method: 'GET',
+      headers: this.authHeaders(),
+    });
+  }
+
+  async simulateAuditTamper(input: TamperAuditInput): Promise<TamperAuditResult> {
+    return requestJson<TamperAuditResult>(this.baseUrl, '/demo/tamper-audit', {
+      method: 'POST',
+      headers: this.authHeaders(),
+      body: JSON.stringify(input),
+    });
   }
 }
