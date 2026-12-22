@@ -5,6 +5,16 @@ export {
   type AsymmetricWrapTarget,
   type KeyWrappingProvider,
 } from './crypto/key-provider.js';
+export { computeEmployeeBlindIndex } from './crypto/blind-index.js';
+export {
+  buildHealthRecordDekAad,
+  buildHealthRecordVersionAad,
+  decryptHealthRecordVersion,
+  encryptHealthRecordVersion,
+  generateRecordDek,
+  unwrapRecordDek,
+  wrapRecordDek,
+} from './crypto/envelope.js';
 export { combineShares, splitSecret } from './crypto/shamir.js';
 export { aesGcmDecryptJson, aesGcmEncryptJson } from './crypto/symmetric.js';
 export { deriveSplitKeys, type SplitPasswordKeys } from './crypto/kdf.js';
@@ -15,6 +25,14 @@ export {
 } from './crypto/vault.js';
 export type {
   AuthenticatedSession,
+  CreateEmployeeInput,
+  CreateHealthRecordInput,
+  DecryptedHealthRecord,
+  DecryptedHealthRecordVersion,
+  EmployeeSummary,
+  EncryptedHealthRecord,
+  EncryptedHealthRecordVersion,
+  HealthRecordPayload,
   MemberSummary,
   OnboardTenantInput,
   OnboardTenantResult,

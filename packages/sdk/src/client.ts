@@ -3,13 +3,27 @@ import {
   encryptPrivateKey,
   generateMemberKeypair,
 } from './crypto/asymmetric.js';
+import { computeEmployeeBlindIndex } from './crypto/blind-index.js';
 import { fromBase64, randomBytes, toBase64 } from './crypto/encoding.js';
+import {
+  decryptHealthRecordVersion,
+  encryptHealthRecordVersion,
+  generateRecordDek,
+  unwrapRecordDek,
+  wrapRecordDek,
+} from './crypto/envelope.js';
 import { deriveSplitKeys } from './crypto/kdf.js';
 import { ClientAsymmetricKeyProvider, type KeyWrappingProvider } from './crypto/key-provider.js';
 import { splitSecret } from './crypto/shamir.js';
 import { generateVaultBundle, wrapVaultBundleWithRecoveryKey } from './crypto/vault.js';
 import type {
   AuthenticatedSession,
+  CreateEmployeeInput,
+  CreateHealthRecordInput,
+  DecryptedHealthRecord,
+  EmployeeSummary,
+  EncryptedHealthRecord,
+  HealthRecordPayload,
   MemberSummary,
   OnboardTenantInput,
   OnboardTenantResult,
@@ -173,19 +187,206 @@ export class ZeroTrustClient {
     );
   }
 
+  private authHeaders(): Record<string, string> {
+    return {
+      authorization: `Bearer ${this.session.token}`,
+    };
+  }
+
   async fetchAndUnwrapVaultBundle(): Promise<TenantVaultBundle> {
     const resp = await requestJson<{
       epoch: number;
       wrappedVaultBundle: string;
     }>(this.baseUrl, '/keys/vault', {
       method: 'GET',
-      headers: {
-        authorization: `Bearer ${this.session.token}`,
-      },
+      headers: this.authHeaders(),
     });
 
     return this.keyProvider.unwrapVaultKey(resp.wrappedVaultBundle, {
       privateKey: this.session.privateKey,
     });
+  }
+
+  async createEmployee(input: CreateEmployeeInput): Promise<EmployeeSummary> {
+    return requestJson<EmployeeSummary>(this.baseUrl, '/employees', {
+      method: 'POST',
+      headers: this.authHeaders(),
+      body: JSON.stringify(input),
+    });
+  }
+
+  async listEmployees(): Promise<EmployeeSummary[]> {
+    const resp = await requestJson<{ employees: EmployeeSummary[] }>(this.baseUrl, '/employees', {
+      method: 'GET',
+      headers: this.authHeaders(),
+    });
+    return resp.employees;
+  }
+
+  private async fetchEncryptedHealthRecord(healthRecordId: string): Promise<EncryptedHealthRecord> {
+    return requestJson<EncryptedHealthRecord>(
+      this.baseUrl,
+      `/health-records/${encodeURIComponent(healthRecordId)}`,
+      {
+        method: 'GET',
+        headers: this.authHeaders(),
+      },
+    );
+  }
+
+  private async withRecordDek<T>(
+    record: EncryptedHealthRecord,
+    vaultBundle: TenantVaultBundle,
+    fn: (dek: Uint8Array) => Promise<T>,
+  ): Promise<T> {
+    if (!record.wrappedDek || record.shreddedAt) {
+      throw new Error(`HealthRecord ${record.id} has been crypto-shredded`);
+    }
+    const dek = await unwrapRecordDek(
+      record.wrappedDek,
+      vaultBundle.vaultKeyBase64,
+      record.tenantId,
+      record.id,
+      record.vaultKeyEpoch,
+    );
+    try {
+      return await fn(dek);
+    } finally {
+      dek.fill(0);
+    }
+  }
+
+  private async decryptRecord(
+    record: EncryptedHealthRecord,
+    vaultBundle: TenantVaultBundle,
+  ): Promise<DecryptedHealthRecord> {
+    return this.withRecordDek(record, vaultBundle, async (dek) => {
+      const versions = await Promise.all(
+        record.versions.map(async (v) => ({
+          id: v.id,
+          versionNumber: v.versionNumber,
+          payload: await decryptHealthRecordVersion(
+            v.ciphertext,
+            v.iv,
+            dek,
+            record.tenantId,
+            record.id,
+            v.versionNumber,
+          ),
+          createdByMemberId: v.createdByMemberId,
+          createdAt: v.createdAt,
+        })),
+      );
+      return {
+        id: record.id,
+        tenantId: record.tenantId,
+        employeeBlindIndex: record.employeeBlindIndex,
+        vaultKeyEpoch: record.vaultKeyEpoch,
+        shreddedAt: record.shreddedAt,
+        createdAt: record.createdAt,
+        versions,
+      };
+    });
+  }
+
+  async createHealthRecord(input: CreateHealthRecordInput): Promise<DecryptedHealthRecord> {
+    const vaultBundle = await this.fetchAndUnwrapVaultBundle();
+    const healthRecordId = globalThis.crypto.randomUUID();
+    const tenantId = this.session.member.tenantId;
+    const employeeBlindIndex = await computeEmployeeBlindIndex(
+      vaultBundle.blindIndexKeyBase64,
+      input.employeeId,
+    );
+
+    const dek = generateRecordDek();
+    try {
+      const wrappedDek = await wrapRecordDek(
+        dek,
+        vaultBundle.vaultKeyBase64,
+        tenantId,
+        healthRecordId,
+        vaultBundle.epoch,
+      );
+      const { ciphertextBase64, ivBase64 } = await encryptHealthRecordVersion(
+        input.payload,
+        dek,
+        tenantId,
+        healthRecordId,
+        1,
+      );
+
+      const created = await requestJson<EncryptedHealthRecord>(this.baseUrl, '/health-records', {
+        method: 'POST',
+        headers: this.authHeaders(),
+        body: JSON.stringify({
+          id: healthRecordId,
+          employeeBlindIndex,
+          wrappedDek,
+          vaultKeyEpoch: vaultBundle.epoch,
+          ciphertext: ciphertextBase64,
+          iv: ivBase64,
+        }),
+      });
+
+      return this.decryptRecord(created, vaultBundle);
+    } finally {
+      dek.fill(0);
+    }
+  }
+
+  async searchHealthRecordsByEmployee(employeeId: string): Promise<DecryptedHealthRecord[]> {
+    const vaultBundle = await this.fetchAndUnwrapVaultBundle();
+    const blindIndex = await computeEmployeeBlindIndex(vaultBundle.blindIndexKeyBase64, employeeId);
+    const resp = await requestJson<{ records: EncryptedHealthRecord[] }>(
+      this.baseUrl,
+      `/health-records?blindIndex=${encodeURIComponent(blindIndex)}`,
+      {
+        method: 'GET',
+        headers: this.authHeaders(),
+      },
+    );
+    return Promise.all(resp.records.map((r) => this.decryptRecord(r, vaultBundle)));
+  }
+
+  async getHealthRecord(healthRecordId: string): Promise<DecryptedHealthRecord> {
+    const vaultBundle = await this.fetchAndUnwrapVaultBundle();
+    const record = await this.fetchEncryptedHealthRecord(healthRecordId);
+    return this.decryptRecord(record, vaultBundle);
+  }
+
+  async appendHealthRecordVersion(
+    healthRecordId: string,
+    payload: HealthRecordPayload,
+  ): Promise<DecryptedHealthRecord> {
+    const vaultBundle = await this.fetchAndUnwrapVaultBundle();
+    const existing = await this.fetchEncryptedHealthRecord(healthRecordId);
+    const nextVersionNumber =
+      existing.versions.reduce((max, v) => Math.max(max, v.versionNumber), 0) + 1;
+
+    const updated = await this.withRecordDek(existing, vaultBundle, async (dek) => {
+      const { ciphertextBase64, ivBase64 } = await encryptHealthRecordVersion(
+        payload,
+        dek,
+        existing.tenantId,
+        existing.id,
+        nextVersionNumber,
+      );
+
+      return requestJson<EncryptedHealthRecord>(
+        this.baseUrl,
+        `/health-records/${encodeURIComponent(healthRecordId)}/versions`,
+        {
+          method: 'POST',
+          headers: this.authHeaders(),
+          body: JSON.stringify({
+            versionNumber: nextVersionNumber,
+            ciphertext: ciphertextBase64,
+            iv: ivBase64,
+          }),
+        },
+      );
+    });
+
+    return this.decryptRecord(updated, vaultBundle);
   }
 }

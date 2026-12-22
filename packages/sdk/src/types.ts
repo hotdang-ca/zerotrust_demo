@@ -61,3 +61,66 @@ export interface AuthenticatedSession {
   member: MemberSummary;
   privateKey: CryptoKey;
 }
+
+export interface CreateEmployeeInput {
+  employeeCode: string;
+  fullName: string;
+}
+
+export interface EmployeeSummary {
+  id: string;
+  tenantId: string;
+  employeeCode: string;
+  fullName: string;
+  createdAt: string;
+}
+
+export interface HealthRecordPayload {
+  summary: string;
+  notes: string;
+  riskLevel?: 'low' | 'moderate' | 'high';
+  metadata?: Record<string, string>;
+}
+
+export interface CreateHealthRecordInput {
+  employeeId: string;
+  payload: HealthRecordPayload;
+}
+
+export interface EncryptedHealthRecordVersion {
+  id: string;
+  versionNumber: number;
+  ciphertext: string;
+  iv: string;
+  createdByMemberId: string;
+  createdAt: string;
+}
+
+export interface EncryptedHealthRecord {
+  id: string;
+  tenantId: string;
+  employeeBlindIndex: string;
+  wrappedDek: string | null;
+  vaultKeyEpoch: number;
+  shreddedAt: string | null;
+  createdAt: string;
+  versions: EncryptedHealthRecordVersion[];
+}
+
+export interface DecryptedHealthRecordVersion {
+  id: string;
+  versionNumber: number;
+  payload: HealthRecordPayload;
+  createdByMemberId: string;
+  createdAt: string;
+}
+
+export interface DecryptedHealthRecord {
+  id: string;
+  tenantId: string;
+  employeeBlindIndex: string;
+  vaultKeyEpoch: number;
+  shreddedAt: string | null;
+  createdAt: string;
+  versions: DecryptedHealthRecordVersion[];
+}

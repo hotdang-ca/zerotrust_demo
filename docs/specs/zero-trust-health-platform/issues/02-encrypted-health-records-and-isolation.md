@@ -4,10 +4,10 @@
 
 **Blocked by:** 01: Tenant onboarding, split-password auth, and PostgreSQL RLS foundation
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] **TenantAdmin** can create and list **Employees** in their **Tenant**, and **RecordHolder** can view the **Employee** directory.
-- [ ] **RecordHolder** can create a **HealthRecord** encrypted client-side with a unique per-record AES-256-GCM DEK (with AAD binding **Tenant**, **HealthRecord**, and version) wrapped by the active **Tenant** Vault Key, tagged only with a client-computed HMAC blind index for the **Employee**.
-- [ ] **RecordHolder** can search **HealthRecords** for a specific **Employee** using the blind index, decrypt the record locally, and append new immutable **HealthRecordVersions** without overwriting prior versions (enforced by API and database immutability trigger).
-- [ ] Automated **Vendor DB Breach Proof**: dumping all PostgreSQL tables confirms zero plaintext mental-health content and zero unblinded **Employee**-to-**HealthRecord** links exist in storage.
-- [ ] Automated **Cross-Tenant Isolation Proof**: **Tenant B**'s **RecordHolder** is blocked by API and PostgreSQL RLS from reading **Tenant A**'s **HealthRecords** or **Employees**, and extracting **Tenant A**'s raw ciphertext and wrapped DEK via privileged SQL proves **Tenant B**'s Vault Key cannot decrypt it.
+- [x] **TenantAdmin** can create and list **Employees** in their **Tenant**, and **RecordHolder** can view the **Employee** directory.
+- [x] **RecordHolder** can create a **HealthRecord** encrypted client-side with a unique per-record AES-256-GCM DEK (with AAD binding **Tenant**, **HealthRecord**, and version) wrapped by the active **Tenant** Vault Key, tagged only with a client-computed HMAC blind index for the **Employee**.
+- [x] **RecordHolder** can search **HealthRecords** for a specific **Employee** using the blind index, decrypt the record locally, and append new immutable **HealthRecordVersions** without overwriting prior versions (enforced by API and database immutability trigger).
+- [x] Automated **Vendor DB Breach Proof**: dumping all PostgreSQL tables confirms zero plaintext mental-health content and zero unblinded **Employee**-to-**HealthRecord** links exist in storage.
+- [x] Automated **Cross-Tenant Isolation Proof**: **Tenant B**'s **RecordHolder** is blocked by API and PostgreSQL RLS from reading **Tenant A**'s **HealthRecords** or **Employees**, and extracting **Tenant A**'s raw ciphertext and wrapped DEK via privileged SQL proves **Tenant B**'s Vault Key cannot decrypt it.
