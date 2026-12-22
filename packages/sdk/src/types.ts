@@ -257,3 +257,50 @@ export interface TamperAuditResult {
   sequenceNumber: number;
   rewrittenCount: number;
 }
+
+export interface VendorDbHealthRecordRow {
+  id: string;
+  employeeBlindIndex: string;
+  wrappedDek: string | null;
+  vaultKeyEpoch: number;
+  shreddedAt: string | null;
+  createdAt: string;
+}
+
+export interface VendorDbHealthRecordVersionRow {
+  id: string;
+  healthRecordId: string;
+  versionNumber: number;
+  ciphertext: string;
+  iv: string;
+  createdByMemberId: string;
+  createdAt: string;
+}
+
+export interface VendorDbVaultKeyRow {
+  id: string;
+  epoch: number;
+  memberId: string | null;
+  isRecoverySlot: boolean;
+  wrappedVaultBundle: string;
+  createdAt: string;
+}
+
+export interface VendorDbMemberRow {
+  id: string;
+  email: string;
+  roleId: string;
+  active: boolean;
+  kdfSalt: string;
+  authHash: string;
+  encryptedPrivateKey: string;
+  privateKeyIv: string;
+}
+
+export interface VendorDbView {
+  tenant: TenantSummary;
+  healthRecords: VendorDbHealthRecordRow[];
+  healthRecordVersions: VendorDbHealthRecordVersionRow[];
+  tenantVaultKeys: VendorDbVaultKeyRow[];
+  members: VendorDbMemberRow[];
+}

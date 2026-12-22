@@ -21,6 +21,143 @@ export function registerDemoRoutes(
   auditService: AuditService,
   authenticate: RequestAuthenticator,
 ): void {
+  app.get('/demo/vendor-db-view', async (request, reply) => {
+    const auth = await authenticate(request, reply);
+    if (!auth) return;
+
+    if (auth.roleCapability !== 'TenantAdmin' && auth.roleCapability !== 'RecordHolder') {
+      await auditService.recordDenied(auth, 'HealthRecord');
+      return reply
+        .code(403)
+        .send({ error: 'Only TenantAdmins and RecordHolders may inspect the vendor DB view' });
+    }
+
+    const [tenantRes, recordsRes, versionsRes, vaultKeysRes, membersRes] = await Promise.all([
+      adminPool.query<{
+        id: string;
+        name: string;
+        current_vault_epoch: number;
+        rotation_required: boolean;
+        shredded_at: Date | null;
+      }>(
+        `SELECT id, name, current_vault_epoch, rotation_required, shredded_at
+         FROM tenants
+         WHERE id = $1
+         LIMIT 1`,
+        [auth.tenantId],
+      ),
+      adminPool.query<{
+        id: string;
+        employee_blind_index: string;
+        wrapped_dek: string | null;
+        vault_key_epoch: number;
+        shredded_at: Date | null;
+        created_at: Date;
+      }>(
+        `SELECT id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at
+         FROM health_records
+         WHERE tenant_id = $1
+         ORDER BY created_at ASC`,
+        [auth.tenantId],
+      ),
+      adminPool.query<{
+        id: string;
+        health_record_id: string;
+        version_number: number;
+        ciphertext: string;
+        iv: string;
+        created_by_member_id: string;
+        created_at: Date;
+      }>(
+        `SELECT id, health_record_id, version_number, ciphertext, iv, created_by_member_id, created_at
+         FROM health_record_versions
+         WHERE tenant_id = $1
+         ORDER BY created_at ASC, version_number ASC`,
+        [auth.tenantId],
+      ),
+      adminPool.query<{
+        id: string;
+        epoch: number;
+        member_id: string | null;
+        is_recovery_slot: boolean;
+        wrapped_vault_bundle: string;
+        created_at: Date;
+      }>(
+        `SELECT id, epoch, member_id, is_recovery_slot, wrapped_vault_bundle, created_at
+         FROM tenant_vault_keys
+         WHERE tenant_id = $1
+         ORDER BY epoch DESC, is_recovery_slot ASC, created_at ASC`,
+        [auth.tenantId],
+      ),
+      adminPool.query<{
+        id: string;
+        email: string;
+        role_id: string;
+        active: boolean;
+        kdf_salt: string;
+        auth_hash: string;
+        encrypted_private_key: string;
+        private_key_iv: string;
+      }>(
+        `SELECT id, email, role_id, active, kdf_salt, auth_hash, encrypted_private_key, private_key_iv
+         FROM members
+         WHERE tenant_id = $1
+         ORDER BY email ASC`,
+        [auth.tenantId],
+      ),
+    ]);
+
+    const tenantRow = tenantRes.rows[0];
+    if (!tenantRow) {
+      return reply.code(404).send({ error: 'Tenant not found' });
+    }
+
+    return reply.send({
+      tenant: {
+        id: tenantRow.id,
+        name: tenantRow.name,
+        currentVaultEpoch: tenantRow.current_vault_epoch,
+        rotationRequired: tenantRow.rotation_required,
+        shreddedAt: tenantRow.shredded_at ? tenantRow.shredded_at.toISOString() : null,
+      },
+      healthRecords: recordsRes.rows.map((r) => ({
+        id: r.id,
+        employeeBlindIndex: r.employee_blind_index,
+        wrappedDek: r.wrapped_dek,
+        vaultKeyEpoch: r.vault_key_epoch,
+        shreddedAt: r.shredded_at ? r.shredded_at.toISOString() : null,
+        createdAt: r.created_at.toISOString(),
+      })),
+      healthRecordVersions: versionsRes.rows.map((v) => ({
+        id: v.id,
+        healthRecordId: v.health_record_id,
+        versionNumber: v.version_number,
+        ciphertext: v.ciphertext,
+        iv: v.iv,
+        createdByMemberId: v.created_by_member_id,
+        createdAt: v.created_at.toISOString(),
+      })),
+      tenantVaultKeys: vaultKeysRes.rows.map((k) => ({
+        id: k.id,
+        epoch: k.epoch,
+        memberId: k.member_id,
+        isRecoverySlot: k.is_recovery_slot,
+        wrappedVaultBundle: k.wrapped_vault_bundle,
+        createdAt: k.created_at.toISOString(),
+      })),
+      members: membersRes.rows.map((m) => ({
+        id: m.id,
+        email: m.email,
+        roleId: m.role_id,
+        active: m.active,
+        kdfSalt: m.kdf_salt,
+        authHash: m.auth_hash,
+        encryptedPrivateKey: m.encrypted_private_key,
+        privateKeyIv: m.private_key_iv,
+      })),
+    });
+  });
+
   app.post<{ Body: TamperAuditBody }>('/demo/tamper-audit', async (request, reply) => {
     const auth = await authenticate(request, reply);
     if (!auth) return;

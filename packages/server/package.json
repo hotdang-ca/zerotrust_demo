@@ -8,10 +8,12 @@
   },
   "scripts": {
     "migrate": "tsx src/db/migrate.ts",
-    "dev": "tsx src/index.ts"
+    "dev": "tsx src/index.ts",
+    "seed": "tsx src/seed.ts"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.1",
+    "@zerotrust/sdk": "*",
     "fastify": "^5.2.0",
     "pg": "^8.13.1"
   }

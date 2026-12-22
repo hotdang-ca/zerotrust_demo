@@ -62,4 +62,9 @@ export type {
   VaultKeyRecoveryResult,
   VaultKeyRotationResult,
   VaultRotationContext,
+  VendorDbHealthRecordRow,
+  VendorDbHealthRecordVersionRow,
+  VendorDbMemberRow,
+  VendorDbVaultKeyRow,
+  VendorDbView,
 } from './types.js';

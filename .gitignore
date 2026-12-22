@@ -5,3 +5,5 @@ build/
 .env.local
 .DS_Store
 *.log
+packages/web/public/demo-seed.json
+.zerotrust-data/

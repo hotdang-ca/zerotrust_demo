@@ -51,6 +51,7 @@ import type {
   VaultKeyRecoveryResult,
   VaultKeyRotationResult,
   VaultRotationContext,
+  VendorDbView,
 } from './types.js';
 
 export class ApiError extends Error {
@@ -716,6 +717,13 @@ export class ZeroTrustClient {
       method: 'POST',
       headers: this.authHeaders(),
       body: JSON.stringify(input),
+    });
+  }
+
+  async getVendorDbView(): Promise<VendorDbView> {
+    return requestJson<VendorDbView>(this.baseUrl, '/demo/vendor-db-view', {
+      method: 'GET',
+      headers: this.authHeaders(),
     });
   }
 }

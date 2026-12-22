@@ -7,12 +7,16 @@
   ],
   "scripts": {
     "format:check": "prettier --ignore-unknown --check .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && npm --workspace=@zerotrust/web run typecheck",
+    "build": "npm --workspace=@zerotrust/web run build",
     "test": "CI=true vitest run",
-    "check": "npm run format:check && npm run typecheck && npm test",
+    "check": "npm run format:check && npm run typecheck && npm run build && npm test",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down -v",
     "db:migrate": "npm --workspace=@zerotrust/server run migrate",
+    "seed": "npm --workspace=@zerotrust/server run seed",
+    "dev:api": "DEMO_MODE=true npm --workspace=@zerotrust/server run dev",
+    "dev:web": "npm --workspace=@zerotrust/web run dev",
     "prepare": "husky"
   },
   "devDependencies": {
