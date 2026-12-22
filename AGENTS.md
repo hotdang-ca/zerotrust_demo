@@ -11,3 +11,7 @@ Uses the default five-role triage label vocabulary (`needs-triage`, `needs-info`
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Local environment
+
+Integration tests require PostgreSQL running on `localhost:5433` — run `npm run db:up` before `npm test`.

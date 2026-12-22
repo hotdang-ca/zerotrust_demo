@@ -77,6 +77,7 @@ All symmetric encryption and decryption of **HealthRecords** execute strictly on
 ### Monorepo / Workspace Architecture
 
 Build as a TypeScript workspace with four cohesive modules:
+
 1. **Shared Zero-Knowledge Client SDK**: Pure TypeScript using standard WebCrypto (`globalThis.crypto.subtle` — works identically in Node.js and browsers). Encapsulates all cryptographic primitives, key-provider seam, split password derivation, envelope encryption, blind indexing, Shamir's Secret Sharing (2-of-3 over GF(256)), and typed HTTP API client methods.
 2. **Backend HTTP API Server**: Node.js + TypeScript HTTP server (e.g., Fastify or Express) backed by PostgreSQL (`pg`) and the external Ed25519 Checkpoint Store. Zero plaintext handling; enforces JWT auth, Role capability checks, Postgres RLS session scoping, and append-only audit chaining.
 3. **Minimal Web UI (Zero-Trust Workbench)**: React + Vite + TypeScript single-page app calling the Shared Zero-Knowledge Client SDK exclusively. No crypto logic or direct DB logic lives in UI components.
@@ -146,7 +147,7 @@ Build as a TypeScript workspace with four cohesive modules:
 
 1. **Primary Seam (Client SDK → Backend HTTP API → Real PostgreSQL + External Checkpoint Store)**:
    - Drives all functional user stories and adversarial security proofs through the shared **Zero-Knowledge Client SDK** and live HTTP API.
-   - Uses a privileged raw-SQL connection *strictly* to simulate attacker/vendor-breach scenarios:
+   - Uses a privileged raw-SQL connection _strictly_ to simulate attacker/vendor-breach scenarios:
      - **Vendor DB Breach Proof**: Dumps all Postgres tables and asserts zero occurrence of plaintext mental-health strings, raw passwords, raw private keys, or unblinded **Employee**-to-**HealthRecord** links.
      - **Cross-Tenant Isolation Proof**: Verifies Tenant B's `RecordHolder` is rejected by API/RLS, AND directly extracts Tenant A's raw ciphertext + wrapped DEK via raw SQL and proves Tenant B's Vault Key cannot decrypt it.
      - **Separation of Duties Proof**: Proves `TenantAdmin` and `TenantManager` receive `403` on all **HealthRecord** endpoints, generate `DENIED` **AuditEntries**, and hold no wrapped Vault Keys.

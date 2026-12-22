@@ -110,9 +110,17 @@ export function registerOnboardingRoutes(app: FastifyInstance, appPool: Pool): v
           shreddedAt: null,
         },
         roles: [
-          { id: recordHolderRoleId, capability: 'RecordHolder' as const, displayName: 'RecordHolder' },
+          {
+            id: recordHolderRoleId,
+            capability: 'RecordHolder' as const,
+            displayName: 'RecordHolder',
+          },
           { id: tenantAdminRoleId, capability: 'TenantAdmin' as const, displayName: 'TenantAdmin' },
-          { id: tenantManagerRoleId, capability: 'TenantManager' as const, displayName: 'TenantManager' },
+          {
+            id: tenantManagerRoleId,
+            capability: 'TenantManager' as const,
+            displayName: 'TenantManager',
+          },
         ],
         admin: {
           id: adminMemberId,

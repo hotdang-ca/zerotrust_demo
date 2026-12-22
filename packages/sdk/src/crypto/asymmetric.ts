@@ -71,11 +71,7 @@ export async function decryptPrivateKey(
     privateKeyKek,
     toBufferSource(fromBase64(encryptedPrivateKeyBase64)),
   );
-  return subtle.importKey(
-    'pkcs8',
-    pkcs8,
-    { name: 'RSA-OAEP', hash: 'SHA-256' },
-    false,
-    ['decrypt'],
-  );
+  return subtle.importKey('pkcs8', pkcs8, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, [
+    'decrypt',
+  ]);
 }

@@ -28,9 +28,7 @@ export function signAuthToken(
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
   const body = base64UrlEncode(JSON.stringify(fullPayload));
-  const signature = createHmac('sha256', secret)
-    .update(`${header}.${body}`)
-    .digest('base64url');
+  const signature = createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
   return `${header}.${body}.${signature}`;
 }
 
@@ -44,9 +42,7 @@ export function verifyAuthToken(token: string, secret: string): AuthTokenPayload
     return null;
   }
 
-  const expectedSig = createHmac('sha256', secret)
-    .update(`${header}.${body}`)
-    .digest('base64url');
+  const expectedSig = createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
 
   const sigBuf = Buffer.from(signature);
   const expectedBuf = Buffer.from(expectedSig);

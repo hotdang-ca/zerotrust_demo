@@ -25,11 +25,7 @@ async function lookupActiveMember(appPool: Pool, email: string): Promise<LookupM
   return member;
 }
 
-export function registerAuthRoutes(
-  app: FastifyInstance,
-  appPool: Pool,
-  jwtSecret: string,
-): void {
+export function registerAuthRoutes(app: FastifyInstance, appPool: Pool, jwtSecret: string): void {
   app.post<{ Body: AuthSaltBody }>('/auth/salt', async (request, reply) => {
     const email = request.body?.email?.trim();
     if (!email) {

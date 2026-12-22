@@ -23,7 +23,10 @@ export interface KeyWrappingProvider<
 > {
   readonly kind: string;
   wrapVaultKey(bundle: TenantVaultBundle, target: TWrapTarget): Promise<string>;
-  unwrapVaultKey(wrappedBundle: string, credentials: TUnwrapCredentials): Promise<TenantVaultBundle>;
+  unwrapVaultKey(
+    wrappedBundle: string,
+    credentials: TUnwrapCredentials,
+  ): Promise<TenantVaultBundle>;
 }
 
 interface HybridWrappedPayload {
@@ -34,15 +37,13 @@ interface HybridWrappedPayload {
   ciphertext: string;
 }
 
-export class ClientAsymmetricKeyProvider
-  implements KeyWrappingProvider<AsymmetricWrapTarget, AsymmetricUnwrapCredentials>
-{
+export class ClientAsymmetricKeyProvider implements KeyWrappingProvider<
+  AsymmetricWrapTarget,
+  AsymmetricUnwrapCredentials
+> {
   readonly kind = 'client-asymmetric';
 
-  async wrapVaultKey(
-    bundle: TenantVaultBundle,
-    target: AsymmetricWrapTarget,
-  ): Promise<string> {
+  async wrapVaultKey(bundle: TenantVaultBundle, target: AsymmetricWrapTarget): Promise<string> {
     const ephemeralKey = randomBytes(32);
     const { ciphertextBase64, ivBase64 } = await aesGcmEncryptJson(bundle, ephemeralKey);
     const publicKey = await importPublicKey(target.publicKeyBase64);

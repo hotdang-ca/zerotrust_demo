@@ -5,10 +5,7 @@ import {
 } from './crypto/asymmetric.js';
 import { fromBase64, randomBytes, toBase64 } from './crypto/encoding.js';
 import { deriveSplitKeys } from './crypto/kdf.js';
-import {
-  ClientAsymmetricKeyProvider,
-  type KeyWrappingProvider,
-} from './crypto/key-provider.js';
+import { ClientAsymmetricKeyProvider, type KeyWrappingProvider } from './crypto/key-provider.js';
 import { splitSecret } from './crypto/shamir.js';
 import { generateVaultBundle, wrapVaultBundleWithRecoveryKey } from './crypto/vault.js';
 import type {
@@ -32,11 +29,7 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJson<T>(
-  baseUrl: string,
-  path: string,
-  init: RequestInit = {},
-): Promise<T> {
+async function requestJson<T>(baseUrl: string, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${baseUrl}${path}`, {
     ...init,
     headers: {
@@ -143,14 +136,10 @@ export class ZeroTrustClient {
     password: string,
     keyProvider: KeyWrappingProvider = new ClientAsymmetricKeyProvider(),
   ): Promise<ZeroTrustClient> {
-    const { kdfSaltBase64 } = await requestJson<{ kdfSaltBase64: string }>(
-      baseUrl,
-      '/auth/salt',
-      {
-        method: 'POST',
-        body: JSON.stringify({ email }),
-      },
-    );
+    const { kdfSaltBase64 } = await requestJson<{ kdfSaltBase64: string }>(baseUrl, '/auth/salt', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
 
     const { authKeyBase64, privateKeyKek } = await deriveSplitKeys(
       password,

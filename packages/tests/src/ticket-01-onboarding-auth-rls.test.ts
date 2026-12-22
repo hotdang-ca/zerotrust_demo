@@ -75,7 +75,9 @@ describe('Ticket 01: Tenant onboarding, split-password auth, and PostgreSQL RLS'
     );
     expect(vaultKeyRows.rows).toHaveLength(2);
     expect(vaultKeyRows.rows.filter((r) => r.is_recovery_slot)).toHaveLength(1);
-    expect(vaultKeyRows.rows.filter((r) => r.member_id === onboarded.recordHolder.id)).toHaveLength(1);
+    expect(vaultKeyRows.rows.filter((r) => r.member_id === onboarded.recordHolder.id)).toHaveLength(
+      1,
+    );
     expect(vaultKeyRows.rows.filter((r) => r.member_id === onboarded.admin.id)).toHaveLength(0);
 
     const membersDump = await pools.adminPool.query<{
@@ -189,7 +191,10 @@ describe('Ticket 01: Tenant onboarding, split-password auth, and PostgreSQL RLS'
         return JSON.stringify({ kmsWrapped: true, payload: bundle });
       },
       async unwrapVaultKey(wrappedBundle: string) {
-        const parsed = JSON.parse(wrappedBundle) as { kmsWrapped: boolean; payload: TenantVaultBundle };
+        const parsed = JSON.parse(wrappedBundle) as {
+          kmsWrapped: boolean;
+          payload: TenantVaultBundle;
+        };
         if (!parsed.kmsWrapped) throw new Error('Expected KMS envelope');
         return parsed.payload;
       },
@@ -273,12 +278,18 @@ describe('Ticket 01: Tenant onboarding, split-password auth, and PostgreSQL RLS'
     expect(unscopedVaultKeys.rows).toHaveLength(0);
 
     // Scoped to Acme, app_user sees only Acme rows and zero Globex rows
-    const acmeScoped = await withTenantTransaction(pools.appPool, acme.tenant.id, async (client) => {
-      const tenants = await client.query<{ id: string }>('SELECT id FROM tenants');
-      const members = await client.query<{ tenant_id: string }>('SELECT tenant_id FROM members');
-      const keys = await client.query<{ tenant_id: string }>('SELECT tenant_id FROM tenant_vault_keys');
-      return { tenants: tenants.rows, members: members.rows, keys: keys.rows };
-    });
+    const acmeScoped = await withTenantTransaction(
+      pools.appPool,
+      acme.tenant.id,
+      async (client) => {
+        const tenants = await client.query<{ id: string }>('SELECT id FROM tenants');
+        const members = await client.query<{ tenant_id: string }>('SELECT tenant_id FROM members');
+        const keys = await client.query<{ tenant_id: string }>(
+          'SELECT tenant_id FROM tenant_vault_keys',
+        );
+        return { tenants: tenants.rows, members: members.rows, keys: keys.rows };
+      },
+    );
 
     expect(acmeScoped.tenants.map((t) => t.id)).toEqual([acme.tenant.id]);
     expect(acmeScoped.members.every((m) => m.tenant_id === acme.tenant.id)).toBe(true);

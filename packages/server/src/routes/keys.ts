@@ -3,11 +3,7 @@ import type { Pool } from 'pg';
 import { authenticateRequest } from '../auth/middleware.js';
 import { withTenantTransaction } from '../db/pool.js';
 
-export function registerKeyRoutes(
-  app: FastifyInstance,
-  appPool: Pool,
-  jwtSecret: string,
-): void {
+export function registerKeyRoutes(app: FastifyInstance, appPool: Pool, jwtSecret: string): void {
   app.get('/keys/vault', async (request, reply) => {
     const auth = authenticateRequest(request, reply, jwtSecret);
     if (!auth) return;

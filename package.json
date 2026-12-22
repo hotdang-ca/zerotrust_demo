@@ -6,15 +6,21 @@
     "packages/*"
   ],
   "scripts": {
+    "format:check": "prettier --ignore-unknown --check .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "CI=true vitest run",
+    "check": "npm run format:check && npm run typecheck && npm test",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down -v",
-    "db:migrate": "npm --workspace=@zerotrust/server run migrate"
+    "db:migrate": "npm --workspace=@zerotrust/server run migrate",
+    "prepare": "husky"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/pg": "^8.11.10",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.1",
+    "prettier": "^3.10.3",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"

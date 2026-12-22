@@ -13,13 +13,9 @@ export async function aesGcmEncryptJson(
   aad?: string,
 ): Promise<{ ciphertextBase64: string; ivBase64: string }> {
   const subtle = globalThis.crypto.subtle;
-  const key = await subtle.importKey(
-    'raw',
-    toBufferSource(keyBytes),
-    { name: 'AES-GCM' },
-    false,
-    ['encrypt'],
-  );
+  const key = await subtle.importKey('raw', toBufferSource(keyBytes), { name: 'AES-GCM' }, false, [
+    'encrypt',
+  ]);
   const iv = randomBytes(12);
   const params: AesGcmParams = { name: 'AES-GCM', iv: toBufferSource(iv) };
   if (aad !== undefined) {
@@ -43,13 +39,9 @@ export async function aesGcmDecryptJson<T>(
   aad?: string,
 ): Promise<T> {
   const subtle = globalThis.crypto.subtle;
-  const key = await subtle.importKey(
-    'raw',
-    toBufferSource(keyBytes),
-    { name: 'AES-GCM' },
-    false,
-    ['decrypt'],
-  );
+  const key = await subtle.importKey('raw', toBufferSource(keyBytes), { name: 'AES-GCM' }, false, [
+    'decrypt',
+  ]);
   const params: AesGcmParams = {
     name: 'AES-GCM',
     iv: toBufferSource(fromBase64(ivBase64)),
@@ -57,10 +49,6 @@ export async function aesGcmDecryptJson<T>(
   if (aad !== undefined) {
     params.additionalData = toBufferSource(utf8ToBytes(aad));
   }
-  const plaintext = await subtle.decrypt(
-    params,
-    key,
-    toBufferSource(fromBase64(ciphertextBase64)),
-  );
+  const plaintext = await subtle.decrypt(params, key, toBufferSource(fromBase64(ciphertextBase64)));
   return JSON.parse(bytesToUtf8(new Uint8Array(plaintext))) as T;
 }

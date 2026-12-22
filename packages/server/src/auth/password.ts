@@ -10,10 +10,7 @@ export async function hashAuthKey(authKeyBase64: string): Promise<string> {
   return `scrypt:v1:${salt}:${derived.toString('base64')}`;
 }
 
-export async function verifyAuthKey(
-  authKeyBase64: string,
-  storedHash: string,
-): Promise<boolean> {
+export async function verifyAuthKey(authKeyBase64: string, storedHash: string): Promise<boolean> {
   const parts = storedHash.split(':');
   if (parts.length !== 4 || parts[0] !== 'scrypt' || parts[1] !== 'v1') {
     return false;

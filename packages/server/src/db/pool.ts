@@ -8,11 +8,9 @@ export interface DbConfig {
 export function getDefaultDbConfig(): DbConfig {
   return {
     adminConnectionString:
-      process.env.DATABASE_ADMIN_URL ??
-      'postgresql://postgres:postgres@localhost:5433/zerotrust',
+      process.env.DATABASE_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/zerotrust',
     appConnectionString:
-      process.env.DATABASE_URL ??
-      'postgresql://app_user:app_user_pass@localhost:5433/zerotrust',
+      process.env.DATABASE_URL ?? 'postgresql://app_user:app_user_pass@localhost:5433/zerotrust',
   };
 }
 
