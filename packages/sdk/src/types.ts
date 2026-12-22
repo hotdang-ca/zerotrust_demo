@@ -100,6 +100,27 @@ export interface VaultKeyRotationResult {
   recoveryShares: RecoveryShare[];
 }
 
+export interface RecoverySlotContext {
+  currentEpoch: number;
+  rotationRequired: boolean;
+  recoveryWrappedVaultBundle: string;
+  activeRecordHolders: RotationRecipient[];
+  recordsToRewrap: RotationRecordEntry[];
+}
+
+export interface RecoverVaultKeyInput {
+  recoveryShares: readonly RecoveryShare[];
+  targetMemberId: string;
+}
+
+export interface VaultKeyRecoveryResult {
+  epoch: number;
+  targetMemberId: string;
+  rotationRequired: boolean;
+  rewrappedRecordCount: number;
+  recoveryShares: RecoveryShare[];
+}
+
 export interface CreateEmployeeInput {
   employeeCode: string;
   fullName: string;
@@ -161,6 +182,19 @@ export interface DecryptedHealthRecord {
   shreddedAt: string | null;
   createdAt: string;
   versions: DecryptedHealthRecordVersion[];
+}
+
+export interface ShredHealthRecordResult {
+  id: string;
+  tenantId: string;
+  shreddedAt: string;
+}
+
+export interface ShredTenantResult {
+  tenantId: string;
+  shreddedAt: string;
+  destroyedVaultKeyCount: number;
+  shreddedRecordCount: number;
 }
 
 export type AuditAction =

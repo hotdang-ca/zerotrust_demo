@@ -16,6 +16,7 @@ import { registerKeyRoutes } from './routes/keys.js';
 import { registerMemberRoutes } from './routes/members.js';
 import { registerOnboardingRoutes } from './routes/onboarding.js';
 import { registerRoleRoutes } from './routes/roles.js';
+import { registerTenantRoutes } from './routes/tenant.js';
 
 export interface AppOptions {
   appPool: Pool;
@@ -57,6 +58,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
   registerMemberRoutes(app, appPool, auditService, authenticate);
   registerEmployeeRoutes(app, appPool, auditService, authenticate);
   registerHealthRecordRoutes(app, auditService, authenticate);
+  registerTenantRoutes(app, auditService, authenticate);
   registerAuditRoutes(app, auditService, authenticate);
 
   if (options.demoMode === true && options.adminPool) {

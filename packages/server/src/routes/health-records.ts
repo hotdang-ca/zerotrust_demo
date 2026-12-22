@@ -194,6 +194,8 @@ export function registerHealthRecordRoutes(
           `SELECT id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at
            FROM health_records
            WHERE employee_blind_index = $1
+             AND shredded_at IS NULL
+             AND wrapped_dek IS NOT NULL
            ORDER BY created_at ASC`,
           [blindIndex],
         );
@@ -394,4 +396,98 @@ export function registerHealthRecordRoutes(
       return reply.code(201).send(result.record);
     },
   );
+
+  app.post<{ Params: HealthRecordParams }>('/health-records/:id/shred', async (request, reply) => {
+    const auth = await authenticate(request, reply);
+    if (!auth) return;
+
+    if (auth.roleCapability !== 'RecordHolder') {
+      await auditService.recordDenied(auth, 'HealthRecord', request.params.id);
+      return reply
+        .code(403)
+        .send({ error: 'Only RecordHolders may crypto-shred individual HealthRecords' });
+    }
+
+    const result = await auditService.withAuditedTenantTransaction(
+      auth.tenantId,
+      async (client, recordAudit) => {
+        const { rows: tenantRows } = await client.query<{ shredded_at: Date | null }>(
+          `SELECT shredded_at FROM tenants WHERE id = $1 LIMIT 1`,
+          [auth.tenantId],
+        );
+        const tenant = tenantRows[0];
+        if (!tenant || tenant.shredded_at) {
+          return { status: 409 as const, error: 'Tenant is shredded or unavailable' };
+        }
+
+        const { rows: recordRows } = await client.query<{
+          id: string;
+          tenant_id: string;
+          wrapped_dek: string | null;
+          shredded_at: Date | null;
+        }>(
+          `SELECT id, tenant_id, wrapped_dek, shredded_at
+             FROM health_records
+             WHERE id = $1
+             FOR UPDATE`,
+          [request.params.id],
+        );
+
+        if (recordRows.length === 0) {
+          await recordAudit({
+            actorMemberId: auth.sub,
+            actorRoleCapability: auth.roleCapability,
+            action: 'DENIED',
+            targetType: 'HealthRecord',
+            targetId: request.params.id,
+            outcome: 'DENIED',
+          });
+          return { status: 404 as const, error: 'HealthRecord not found' };
+        }
+
+        const recordRow = recordRows[0]!;
+        if (recordRow.shredded_at || !recordRow.wrapped_dek) {
+          return { status: 409 as const, error: 'HealthRecord is already shredded' };
+        }
+
+        const { rows: updatedRows } = await client.query<{
+          id: string;
+          tenant_id: string;
+          shredded_at: Date;
+        }>(
+          `UPDATE health_records
+             SET wrapped_dek = NULL,
+                 shredded_at = now()
+             WHERE id = $1
+             RETURNING id, tenant_id, shredded_at`,
+          [recordRow.id],
+        );
+
+        const updated = updatedRows[0]!;
+        await recordAudit({
+          actorMemberId: auth.sub,
+          actorRoleCapability: auth.roleCapability,
+          action: 'SHRED',
+          targetType: 'HealthRecord',
+          targetId: updated.id,
+          outcome: 'ALLOWED',
+        });
+
+        return {
+          status: 200 as const,
+          shred: {
+            id: updated.id,
+            tenantId: updated.tenant_id,
+            shreddedAt: updated.shredded_at.toISOString(),
+          },
+        };
+      },
+    );
+
+    if (result.status !== 200) {
+      return reply.code(result.status).send({ error: result.error });
+    }
+
+    return reply.send(result.shred);
+  });
 }

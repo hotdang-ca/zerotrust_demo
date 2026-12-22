@@ -25,6 +25,100 @@ interface RotateVaultKeyBody {
   }>;
 }
 
+interface RecoverVaultKeyBody {
+  newEpoch?: number;
+  targetMemberId?: string;
+  targetWrappedVaultBundle?: string;
+  recoveryWrappedVaultBundle?: string;
+  rewrappedRecords?: Array<{
+    healthRecordId?: string;
+    wrappedDek?: string;
+  }>;
+}
+
+function parseRewrappedRecords(
+  items: Array<{ healthRecordId?: string; wrappedDek?: string }>,
+): Map<string, string> | null {
+  const rewrappedMap = new Map<string, string>();
+  for (const item of items) {
+    if (!item?.healthRecordId || !item.wrappedDek || rewrappedMap.has(item.healthRecordId)) {
+      return null;
+    }
+    rewrappedMap.set(item.healthRecordId, item.wrappedDek);
+  }
+  return rewrappedMap;
+}
+
+async function applyVaultEpochTransition(
+  client: PoolClient,
+  params: {
+    tenantId: string;
+    newEpoch: number;
+    memberBundles: Map<string, string>;
+    recoveryWrappedVaultBundle: string;
+    rewrappedMap: Map<string, string>;
+  },
+): Promise<{ status: 200 } | { status: 409; error: string }> {
+  const { rows: activeRecords } = await client.query<{ id: string }>(
+    `SELECT id
+     FROM health_records
+     WHERE shredded_at IS NULL
+       AND wrapped_dek IS NOT NULL
+     FOR UPDATE`,
+  );
+
+  const expectedRecordIds = new Set(activeRecords.map((r) => r.id));
+  if (
+    params.rewrappedMap.size !== expectedRecordIds.size ||
+    [...expectedRecordIds].some((id) => !params.rewrappedMap.has(id))
+  ) {
+    return {
+      status: 409,
+      error: 'Re-wrapped DEKs must cover the exact set of non-shredded HealthRecords',
+    };
+  }
+
+  await client.query(`DELETE FROM tenant_vault_keys WHERE epoch < $1`, [params.newEpoch]);
+
+  for (const [memberId, wrappedVaultBundle] of params.memberBundles) {
+    await client.query(
+      `INSERT INTO tenant_vault_keys (
+         id, tenant_id, epoch, member_id, is_recovery_slot, wrapped_vault_bundle
+       )
+       VALUES ($1, $2, $3, $4, false, $5)`,
+      [randomUUID(), params.tenantId, params.newEpoch, memberId, wrappedVaultBundle],
+    );
+  }
+
+  await client.query(
+    `INSERT INTO tenant_vault_keys (
+       id, tenant_id, epoch, member_id, is_recovery_slot, wrapped_vault_bundle
+     )
+     VALUES ($1, $2, $3, NULL, true, $4)`,
+    [randomUUID(), params.tenantId, params.newEpoch, params.recoveryWrappedVaultBundle],
+  );
+
+  for (const [healthRecordId, wrappedDek] of params.rewrappedMap) {
+    await client.query(
+      `UPDATE health_records
+       SET wrapped_dek = $1,
+           vault_key_epoch = $2
+       WHERE id = $3`,
+      [wrappedDek, params.newEpoch, healthRecordId],
+    );
+  }
+
+  await client.query(
+    `UPDATE tenants
+     SET current_vault_epoch = $1,
+         rotation_required = false
+     WHERE id = $2`,
+    [params.newEpoch, params.tenantId],
+  );
+
+  return { status: 200 };
+}
+
 async function callerHoldsActiveVaultKey(
   client: PoolClient,
   memberId: string,
@@ -333,14 +427,9 @@ export function registerKeyRoutes(
       memberBundles.set(item.memberId, item.wrappedVaultBundle);
     }
 
-    const rewrappedMap = new Map<string, string>();
-    for (const item of body.rewrappedRecords) {
-      if (!item?.healthRecordId || !item.wrappedDek || rewrappedMap.has(item.healthRecordId)) {
-        return reply
-          .code(400)
-          .send({ error: 'rewrappedRecords must contain unique valid entries' });
-      }
-      rewrappedMap.set(item.healthRecordId, item.wrappedDek);
+    const rewrappedMap = parseRewrappedRecords(body.rewrappedRecords);
+    if (!rewrappedMap) {
+      return reply.code(400).send({ error: 'rewrappedRecords must contain unique valid entries' });
     }
 
     const result = await auditService.withAuditedTenantTransaction(
@@ -407,63 +496,16 @@ export function registerKeyRoutes(
           };
         }
 
-        const { rows: activeRecords } = await client.query<{ id: string }>(
-          `SELECT id
-           FROM health_records
-           WHERE shredded_at IS NULL
-             AND wrapped_dek IS NOT NULL
-           FOR UPDATE`,
-        );
-
-        const expectedRecordIds = new Set(activeRecords.map((r) => r.id));
-        if (
-          rewrappedMap.size !== expectedRecordIds.size ||
-          [...expectedRecordIds].some((id) => !rewrappedMap.has(id))
-        ) {
-          return {
-            status: 409 as const,
-            error: 'Re-wrapped DEKs must cover the exact set of non-shredded HealthRecords',
-          };
+        const transition = await applyVaultEpochTransition(client, {
+          tenantId: auth.tenantId,
+          newEpoch: body.newEpoch!,
+          memberBundles,
+          recoveryWrappedVaultBundle: body.recoveryWrappedVaultBundle!,
+          rewrappedMap,
+        });
+        if (transition.status !== 200) {
+          return transition;
         }
-
-        // Replace previous-epoch wrapped Vault Keys with new epoch keys + recovery slot
-        await client.query(`DELETE FROM tenant_vault_keys WHERE epoch < $1`, [body.newEpoch]);
-
-        for (const [memberId, wrappedVaultBundle] of memberBundles) {
-          await client.query(
-            `INSERT INTO tenant_vault_keys (
-               id, tenant_id, epoch, member_id, is_recovery_slot, wrapped_vault_bundle
-             )
-             VALUES ($1, $2, $3, $4, false, $5)`,
-            [randomUUID(), auth.tenantId, body.newEpoch, memberId, wrappedVaultBundle],
-          );
-        }
-
-        await client.query(
-          `INSERT INTO tenant_vault_keys (
-             id, tenant_id, epoch, member_id, is_recovery_slot, wrapped_vault_bundle
-           )
-           VALUES ($1, $2, $3, NULL, true, $4)`,
-          [randomUUID(), auth.tenantId, body.newEpoch, body.recoveryWrappedVaultBundle],
-        );
-
-        for (const [healthRecordId, wrappedDek] of rewrappedMap) {
-          await client.query(
-            `UPDATE health_records
-             SET wrapped_dek = $1,
-                 vault_key_epoch = $2
-             WHERE id = $3`,
-            [wrappedDek, body.newEpoch, healthRecordId],
-          );
-        }
-
-        await client.query(
-          `UPDATE tenants
-           SET current_vault_epoch = $1,
-               rotation_required = false
-           WHERE id = $2`,
-          [body.newEpoch, auth.tenantId],
-        );
 
         await recordAudit({
           actorMemberId: auth.sub,
@@ -491,5 +533,216 @@ export function registerKeyRoutes(
     }
 
     return reply.send(result.rotation);
+  });
+
+  app.get('/keys/recovery-slot', async (request, reply) => {
+    const auth = await authenticate(request, reply);
+    if (!auth) return;
+
+    if (auth.roleCapability !== 'TenantAdmin' && auth.roleCapability !== 'RecordHolder') {
+      await auditService.recordDenied(auth, 'TenantVaultKey');
+      return reply
+        .code(403)
+        .send({ error: 'Only TenantAdmins or RecordHolders may access the recovery slot' });
+    }
+
+    const result = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
+      const { rows: tenantRows } = await client.query<{
+        current_vault_epoch: number;
+        rotation_required: boolean;
+        shredded_at: Date | null;
+      }>(
+        `SELECT current_vault_epoch, rotation_required, shredded_at
+         FROM tenants
+         WHERE id = $1
+         LIMIT 1`,
+        [auth.tenantId],
+      );
+      const tenant = tenantRows[0];
+      if (!tenant || tenant.shredded_at) {
+        return { status: 409 as const, error: 'Tenant is shredded or unavailable' };
+      }
+
+      const { rows: slotRows } = await client.query<{ wrapped_vault_bundle: string }>(
+        `SELECT wrapped_vault_bundle
+         FROM tenant_vault_keys
+         WHERE epoch = $1
+           AND is_recovery_slot = true
+         LIMIT 1`,
+        [tenant.current_vault_epoch],
+      );
+      const slot = slotRows[0];
+      if (!slot) {
+        return { status: 404 as const, error: 'Recovery slot not found for active epoch' };
+      }
+
+      const { rows: holderRows } = await client.query<{
+        id: string;
+        email: string;
+        public_key: string;
+      }>(
+        `SELECT m.id, m.email, m.public_key
+         FROM members m
+         JOIN roles r ON r.id = m.role_id
+         WHERE m.active = true
+           AND r.capability = 'RecordHolder'
+         ORDER BY m.email ASC`,
+      );
+
+      const { rows: recordRows } = await client.query<{
+        id: string;
+        wrapped_dek: string;
+        vault_key_epoch: number;
+      }>(
+        `SELECT id, wrapped_dek, vault_key_epoch
+         FROM health_records
+         WHERE shredded_at IS NULL
+           AND wrapped_dek IS NOT NULL
+         ORDER BY created_at ASC`,
+      );
+
+      return {
+        status: 200 as const,
+        context: {
+          currentEpoch: tenant.current_vault_epoch,
+          rotationRequired: tenant.rotation_required,
+          recoveryWrappedVaultBundle: slot.wrapped_vault_bundle,
+          activeRecordHolders: holderRows.map((h) => ({
+            memberId: h.id,
+            email: h.email,
+            publicKey: h.public_key,
+          })),
+          recordsToRewrap: recordRows.map((r) => ({
+            id: r.id,
+            wrappedDek: r.wrapped_dek,
+            vaultKeyEpoch: r.vault_key_epoch,
+          })),
+        },
+      };
+    });
+
+    if (result.status !== 200) {
+      return reply.code(result.status).send({ error: result.error });
+    }
+
+    return reply.send(result.context);
+  });
+
+  app.post<{ Body: RecoverVaultKeyBody }>('/keys/recover', async (request, reply) => {
+    const auth = await authenticate(request, reply);
+    if (!auth) return;
+
+    if (auth.roleCapability !== 'TenantAdmin' && auth.roleCapability !== 'RecordHolder') {
+      await auditService.recordDenied(auth, 'TenantVaultKey');
+      return reply
+        .code(403)
+        .send({ error: 'Only TenantAdmins or RecordHolders may complete Custodian recovery' });
+    }
+
+    const body = request.body;
+    if (
+      typeof body?.newEpoch !== 'number' ||
+      !Number.isInteger(body.newEpoch) ||
+      body.newEpoch < 2 ||
+      !body.targetMemberId ||
+      !body.targetWrappedVaultBundle ||
+      !body.recoveryWrappedVaultBundle ||
+      !Array.isArray(body.rewrappedRecords)
+    ) {
+      return reply.code(400).send({ error: 'Invalid Custodian recovery payload' });
+    }
+
+    const rewrappedMap = parseRewrappedRecords(body.rewrappedRecords);
+    if (!rewrappedMap) {
+      return reply.code(400).send({ error: 'rewrappedRecords must contain unique valid entries' });
+    }
+
+    const result = await auditService.withAuditedTenantTransaction(
+      auth.tenantId,
+      async (client, recordAudit) => {
+        const { rows: tenantRows } = await client.query<{
+          current_vault_epoch: number;
+          shredded_at: Date | null;
+        }>(
+          `SELECT current_vault_epoch, shredded_at
+           FROM tenants
+           WHERE id = $1
+           FOR UPDATE`,
+          [auth.tenantId],
+        );
+
+        const tenant = tenantRows[0];
+        if (!tenant || tenant.shredded_at) {
+          return { status: 409 as const, error: 'Tenant is shredded or unavailable' };
+        }
+
+        if (body.newEpoch !== tenant.current_vault_epoch + 1) {
+          return {
+            status: 409 as const,
+            error: `Vault key recovery epoch mismatch: expected ${tenant.current_vault_epoch + 1}`,
+          };
+        }
+
+        const { rows: targetRows } = await client.query<{
+          id: string;
+          active: boolean;
+          role_capability: RoleCapability;
+        }>(
+          `SELECT m.id, m.active, r.capability AS role_capability
+           FROM members m
+           JOIN roles r ON r.id = m.role_id
+           WHERE m.id = $1
+           LIMIT 1`,
+          [body.targetMemberId],
+        );
+
+        const target = targetRows[0];
+        if (!target) {
+          return { status: 404 as const, error: 'Target Member not found' };
+        }
+        if (!target.active || target.role_capability !== 'RecordHolder') {
+          return {
+            status: 409 as const,
+            error: 'Recovery target must be an active RecordHolder',
+          };
+        }
+
+        const transition = await applyVaultEpochTransition(client, {
+          tenantId: auth.tenantId,
+          newEpoch: body.newEpoch!,
+          memberBundles: new Map([[target.id, body.targetWrappedVaultBundle!]]),
+          recoveryWrappedVaultBundle: body.recoveryWrappedVaultBundle!,
+          rewrappedMap,
+        });
+        if (transition.status !== 200) {
+          return transition;
+        }
+
+        await recordAudit({
+          actorMemberId: auth.sub,
+          actorRoleCapability: auth.roleCapability,
+          action: 'RECOVERY',
+          targetType: 'Tenant',
+          targetId: auth.tenantId,
+          outcome: 'ALLOWED',
+        });
+
+        return {
+          status: 200 as const,
+          recovery: {
+            epoch: body.newEpoch,
+            targetMemberId: target.id,
+            rotationRequired: false,
+            rewrappedRecordCount: rewrappedMap.size,
+          },
+        };
+      },
+    );
+
+    if (result.status !== 200) {
+      return reply.code(result.status).send({ error: result.error });
+    }
+
+    return reply.send(result.recovery);
   });
 }

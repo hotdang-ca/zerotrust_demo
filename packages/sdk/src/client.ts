@@ -14,10 +14,11 @@ import {
 } from './crypto/envelope.js';
 import { deriveSplitKeys } from './crypto/kdf.js';
 import { ClientAsymmetricKeyProvider, type KeyWrappingProvider } from './crypto/key-provider.js';
-import { splitSecret } from './crypto/shamir.js';
+import { combineShares, splitSecret } from './crypto/shamir.js';
 import {
   generateVaultBundle,
   rotateVaultBundle,
+  unwrapVaultBundleWithRecoveryKey,
   wrapVaultBundleWithRecoveryKey,
 } from './crypto/vault.js';
 import type {
@@ -35,13 +36,19 @@ import type {
   OnboardTenantInput,
   OnboardTenantResult,
   PreparedMemberCredentials,
+  RecoverVaultKeyInput,
+  RecoveryShare,
+  RecoverySlotContext,
   RoleCapability,
   RoleSummary,
+  ShredHealthRecordResult,
+  ShredTenantResult,
   TamperAuditInput,
   TamperAuditResult,
   TenantSummary,
   TenantVaultBundle,
   VaultKeyGrantResult,
+  VaultKeyRecoveryResult,
   VaultKeyRotationResult,
   VaultRotationContext,
 } from './types.js';
@@ -253,42 +260,27 @@ export class ZeroTrustClient {
     });
   }
 
-  async rotateVaultKey(): Promise<VaultKeyRotationResult> {
-    const [currentBundle, context] = await Promise.all([
-      this.fetchAndUnwrapVaultBundle(),
-      this.getVaultRotationContext(),
-    ]);
-
-    if (currentBundle.epoch !== context.currentEpoch) {
-      throw new Error(
-        `Local Vault Bundle epoch (${currentBundle.epoch}) does not match Tenant epoch (${context.currentEpoch})`,
-      );
-    }
-
-    const nextBundle = rotateVaultBundle(currentBundle);
-    const tenantId = this.session.member.tenantId;
-
-    const memberWrappedVaultBundles = await Promise.all(
-      context.activeRecordHolders.map(async (recipient) => ({
-        memberId: recipient.memberId,
-        wrappedVaultBundle: await this.keyProvider.wrapVaultKey(nextBundle, {
-          publicKeyBase64: recipient.publicKey,
-        }),
-      })),
-    );
-
+  private async createRecoverySlot(
+    bundle: TenantVaultBundle,
+  ): Promise<{ recoveryWrappedVaultBundle: string; recoveryShares: RecoveryShare[] }> {
     const recoveryKey = randomBytes(32);
-    let recoveryWrappedVaultBundle: string;
-    let recoveryShares;
     try {
-      recoveryWrappedVaultBundle = await wrapVaultBundleWithRecoveryKey(nextBundle, recoveryKey);
-      recoveryShares = splitSecret(recoveryKey, 3, 2);
+      const recoveryWrappedVaultBundle = await wrapVaultBundleWithRecoveryKey(bundle, recoveryKey);
+      const recoveryShares = splitSecret(recoveryKey, 3, 2);
+      return { recoveryWrappedVaultBundle, recoveryShares };
     } finally {
       recoveryKey.fill(0);
     }
+  }
 
-    const rewrappedRecords = await Promise.all(
-      context.recordsToRewrap.map(async (record) => {
+  private async rewrapRecordDeks(
+    records: readonly { id: string; wrappedDek: string; vaultKeyEpoch: number }[],
+    currentBundle: TenantVaultBundle,
+    nextBundle: TenantVaultBundle,
+  ): Promise<Array<{ healthRecordId: string; wrappedDek: string }>> {
+    const tenantId = this.session.member.tenantId;
+    return Promise.all(
+      records.map(async (record) => {
         const dek = await unwrapRecordDek(
           record.wrappedDek,
           currentBundle.vaultKeyBase64,
@@ -313,6 +305,38 @@ export class ZeroTrustClient {
         }
       }),
     );
+  }
+
+  async rotateVaultKey(): Promise<VaultKeyRotationResult> {
+    const [currentBundle, context] = await Promise.all([
+      this.fetchAndUnwrapVaultBundle(),
+      this.getVaultRotationContext(),
+    ]);
+
+    if (currentBundle.epoch !== context.currentEpoch) {
+      throw new Error(
+        `Local Vault Bundle epoch (${currentBundle.epoch}) does not match Tenant epoch (${context.currentEpoch})`,
+      );
+    }
+
+    const nextBundle = rotateVaultBundle(currentBundle);
+
+    const memberWrappedVaultBundles = await Promise.all(
+      context.activeRecordHolders.map(async (recipient) => ({
+        memberId: recipient.memberId,
+        wrappedVaultBundle: await this.keyProvider.wrapVaultKey(nextBundle, {
+          publicKeyBase64: recipient.publicKey,
+        }),
+      })),
+    );
+
+    const { recoveryWrappedVaultBundle, recoveryShares } =
+      await this.createRecoverySlot(nextBundle);
+    const rewrappedRecords = await this.rewrapRecordDeks(
+      context.recordsToRewrap,
+      currentBundle,
+      nextBundle,
+    );
 
     const result = await requestJson<{
       epoch: number;
@@ -325,6 +349,79 @@ export class ZeroTrustClient {
       body: JSON.stringify({
         newEpoch: nextBundle.epoch,
         memberWrappedVaultBundles,
+        recoveryWrappedVaultBundle,
+        rewrappedRecords,
+      }),
+    });
+
+    return {
+      ...result,
+      recoveryShares,
+    };
+  }
+
+  async getRecoverySlot(): Promise<RecoverySlotContext> {
+    return requestJson<RecoverySlotContext>(this.baseUrl, '/keys/recovery-slot', {
+      method: 'GET',
+      headers: this.authHeaders(),
+    });
+  }
+
+  async recoverVaultKey(input: RecoverVaultKeyInput): Promise<VaultKeyRecoveryResult> {
+    const reconstructedKey = combineShares(input.recoveryShares);
+    let currentBundle: TenantVaultBundle;
+    let slot: RecoverySlotContext;
+    try {
+      slot = await this.getRecoverySlot();
+      currentBundle = await unwrapVaultBundleWithRecoveryKey(
+        slot.recoveryWrappedVaultBundle,
+        reconstructedKey,
+        slot.currentEpoch,
+      );
+    } finally {
+      reconstructedKey.fill(0);
+    }
+
+    if (currentBundle.epoch !== slot.currentEpoch) {
+      throw new Error(
+        `Recovery Vault Bundle epoch (${currentBundle.epoch}) does not match Tenant epoch (${slot.currentEpoch})`,
+      );
+    }
+
+    const target = slot.activeRecordHolders.find((h) => h.memberId === input.targetMemberId);
+    if (!target) {
+      throw new ApiError(
+        404,
+        `Target active RecordHolder ${input.targetMemberId} not found in Tenant`,
+      );
+    }
+
+    const nextBundle = rotateVaultBundle(currentBundle);
+
+    const targetWrappedVaultBundle = await this.keyProvider.wrapVaultKey(nextBundle, {
+      publicKeyBase64: target.publicKey,
+    });
+
+    const { recoveryWrappedVaultBundle, recoveryShares } =
+      await this.createRecoverySlot(nextBundle);
+    const rewrappedRecords = await this.rewrapRecordDeks(
+      slot.recordsToRewrap,
+      currentBundle,
+      nextBundle,
+    );
+
+    const result = await requestJson<{
+      epoch: number;
+      targetMemberId: string;
+      rotationRequired: boolean;
+      rewrappedRecordCount: number;
+    }>(this.baseUrl, '/keys/recover', {
+      method: 'POST',
+      headers: this.authHeaders(),
+      body: JSON.stringify({
+        newEpoch: nextBundle.epoch,
+        targetMemberId: input.targetMemberId,
+        targetWrappedVaultBundle,
         recoveryWrappedVaultBundle,
         rewrappedRecords,
       }),
@@ -534,13 +631,34 @@ export class ZeroTrustClient {
         headers: this.authHeaders(),
       },
     );
-    return Promise.all(resp.records.map((r) => this.decryptRecord(r, vaultBundle)));
+    const activeRecords = resp.records.filter(
+      (r) => r.shreddedAt === null && r.wrappedDek !== null,
+    );
+    return Promise.all(activeRecords.map((r) => this.decryptRecord(r, vaultBundle)));
   }
 
   async getHealthRecord(healthRecordId: string): Promise<DecryptedHealthRecord> {
     const vaultBundle = await this.fetchAndUnwrapVaultBundle();
     const record = await this.fetchEncryptedHealthRecord(healthRecordId);
     return this.decryptRecord(record, vaultBundle);
+  }
+
+  async shredHealthRecord(healthRecordId: string): Promise<ShredHealthRecordResult> {
+    return requestJson<ShredHealthRecordResult>(
+      this.baseUrl,
+      `/health-records/${encodeURIComponent(healthRecordId)}/shred`,
+      {
+        method: 'POST',
+        headers: this.authHeaders(),
+      },
+    );
+  }
+
+  async shredTenant(): Promise<ShredTenantResult> {
+    return requestJson<ShredTenantResult>(this.baseUrl, '/tenant/shred', {
+      method: 'POST',
+      headers: this.authHeaders(),
+    });
   }
 
   async appendHealthRecordVersion(
