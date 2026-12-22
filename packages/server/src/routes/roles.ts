@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
+import type { AuditService } from '../audit/audit-service.js';
 import { authenticateRequest } from '../auth/middleware.js';
 import { withTenantTransaction } from '../db/pool.js';
 import type { RoleCapability } from '../types.js';
@@ -26,7 +27,12 @@ function toRoleDto(row: RoleRow) {
   };
 }
 
-export function registerRoleRoutes(app: FastifyInstance, appPool: Pool, jwtSecret: string): void {
+export function registerRoleRoutes(
+  app: FastifyInstance,
+  appPool: Pool,
+  auditService: AuditService,
+  jwtSecret: string,
+): void {
   app.get('/roles', async (request, reply) => {
     const auth = authenticateRequest(request, reply, jwtSecret);
     if (!auth) return;
@@ -48,6 +54,7 @@ export function registerRoleRoutes(app: FastifyInstance, appPool: Pool, jwtSecre
     if (!auth) return;
 
     if (auth.roleCapability !== 'TenantAdmin') {
+      await auditService.recordDenied(auth, 'Role', request.params.id);
       return reply.code(403).send({ error: 'Only TenantAdmins may customize Role display names' });
     }
 

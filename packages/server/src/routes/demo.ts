@@ -4,6 +4,7 @@ import {
   computeAuditEntryHash,
   GENESIS_AUDIT_HASH,
   type AuditEntryRow,
+  type AuditService,
 } from '../audit/audit-service.js';
 import { authenticateRequest } from '../auth/middleware.js';
 
@@ -14,12 +15,18 @@ interface TamperAuditBody {
   newAction?: string;
 }
 
-export function registerDemoRoutes(app: FastifyInstance, adminPool: Pool, jwtSecret: string): void {
+export function registerDemoRoutes(
+  app: FastifyInstance,
+  adminPool: Pool,
+  auditService: AuditService,
+  jwtSecret: string,
+): void {
   app.post<{ Body: TamperAuditBody }>('/demo/tamper-audit', async (request, reply) => {
     const auth = authenticateRequest(request, reply, jwtSecret);
     if (!auth) return;
 
     if (auth.roleCapability !== 'TenantAdmin' && auth.roleCapability !== 'RecordHolder') {
+      await auditService.recordDenied(auth, 'AuditEntry');
       return reply
         .code(403)
         .send({ error: 'Only TenantAdmins and RecordHolders may run demo tamper simulations' });

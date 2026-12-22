@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
+import type { AuditService } from '../audit/audit-service.js';
 import { authenticateRequest } from '../auth/middleware.js';
 import { hashAuthKey } from '../auth/password.js';
 import { withTenantTransaction } from '../db/pool.js';
@@ -68,7 +69,12 @@ async function findRoleByCapability(
   return rows[0] ?? null;
 }
 
-export function registerMemberRoutes(app: FastifyInstance, appPool: Pool, jwtSecret: string): void {
+export function registerMemberRoutes(
+  app: FastifyInstance,
+  appPool: Pool,
+  auditService: AuditService,
+  jwtSecret: string,
+): void {
   app.get('/members', async (request, reply) => {
     const auth = authenticateRequest(request, reply, jwtSecret);
     if (!auth) return;
@@ -99,6 +105,7 @@ export function registerMemberRoutes(app: FastifyInstance, appPool: Pool, jwtSec
     if (!auth) return;
 
     if (auth.roleCapability !== 'TenantAdmin') {
+      await auditService.recordDenied(auth, 'Member');
       return reply.code(403).send({ error: 'Only TenantAdmins may create Members' });
     }
 
@@ -168,6 +175,7 @@ export function registerMemberRoutes(app: FastifyInstance, appPool: Pool, jwtSec
       if (!auth) return;
 
       if (auth.roleCapability !== 'TenantAdmin') {
+        await auditService.recordDenied(auth, 'Member', request.params.id);
         return reply.code(403).send({ error: 'Only TenantAdmins may assign Member Roles' });
       }
 

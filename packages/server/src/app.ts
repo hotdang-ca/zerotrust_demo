@@ -51,14 +51,14 @@ export function buildApp(options: AppOptions): FastifyInstance {
   registerOnboardingRoutes(app, appPool);
   registerAuthRoutes(app, appPool, jwtSecret);
   registerKeyRoutes(app, appPool, auditService, jwtSecret);
-  registerRoleRoutes(app, appPool, jwtSecret);
-  registerMemberRoutes(app, appPool, jwtSecret);
-  registerEmployeeRoutes(app, appPool, jwtSecret);
-  registerHealthRecordRoutes(app, appPool, auditService, jwtSecret);
+  registerRoleRoutes(app, appPool, auditService, jwtSecret);
+  registerMemberRoutes(app, appPool, auditService, jwtSecret);
+  registerEmployeeRoutes(app, appPool, auditService, jwtSecret);
+  registerHealthRecordRoutes(app, auditService, jwtSecret);
   registerAuditRoutes(app, auditService, jwtSecret);
 
   if (options.demoMode === true && options.adminPool) {
-    registerDemoRoutes(app, options.adminPool, jwtSecret);
+    registerDemoRoutes(app, options.adminPool, auditService, jwtSecret);
   }
 
   return app;

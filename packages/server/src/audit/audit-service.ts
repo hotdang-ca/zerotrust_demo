@@ -213,12 +213,39 @@ export class AuditService {
     });
   }
 
+  async withAuditedTenantTransaction<T>(
+    tenantId: string,
+    fn: (
+      client: PoolClient,
+      recordAudit: (input: Omit<AppendAuditInput, 'tenantId'>) => Promise<AuditEntryRecord>,
+    ) => Promise<T>,
+  ): Promise<T> {
+    const pendingEntries: AuditEntryRecord[] = [];
+    const result = await withTenantTransaction(this.appPool, tenantId, async (client) => {
+      const recordAudit = async (input: Omit<AppendAuditInput, 'tenantId'>) => {
+        const entry = await this.appendInTransaction(client, { ...input, tenantId });
+        pendingEntries.push(entry);
+        return entry;
+      };
+      return fn(client, recordAudit);
+    });
+    for (const entry of pendingEntries) {
+      this.commitCheckpoint(entry);
+    }
+    return result;
+  }
+
   async recordStandalone(input: AppendAuditInput): Promise<AuditEntryRecord> {
-    const entry = await withTenantTransaction(this.appPool, input.tenantId, (client) =>
-      this.appendInTransaction(client, input),
+    return this.withAuditedTenantTransaction(input.tenantId, (_client, recordAudit) =>
+      recordAudit({
+        actorMemberId: input.actorMemberId,
+        actorRoleCapability: input.actorRoleCapability,
+        action: input.action,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        outcome: input.outcome,
+      }),
     );
-    this.commitCheckpoint(entry);
-    return entry;
   }
 
   async recordDenied(

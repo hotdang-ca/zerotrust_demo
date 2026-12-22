@@ -6,6 +6,9 @@ Judgement-call standards enforced during code review. Mechanical formatting, lin
 
 - **Route modularity**: Place each HTTP domain (`onboarding`, `auth`, `keys`, `employees`, `health-records`, `roles`, `audit`, `demo`) in its own `packages/server/src/routes/<domain>.ts` module. Keep `packages/server/src/app.ts` limited to plugin registration, error handling, and route wiring.
 - **Tenant RLS boundary**: Run all tenant-scoped production queries through `withTenantTransaction(appPool, tenantId, ...)`. Reserve `adminPool` strictly for migrations, test teardown, and explicit breach or tamper simulations.
+- **Audited transactions**: Run tenant transactions that append an `AuditEntry` through `auditService.withAuditedTenantTransaction(tenantId, ...)` so post-commit external checkpointing happens automatically once the transaction commits.
+- **Audit every 403 rejection**: Every route handler returning `403 Forbidden` must record a `DENIED` `AuditEntry` via `auditService.recordDenied(...)` before replying.
+- **External state persistence**: Any cryptographic key or state stored outside PostgreSQL (such as the Ed25519 checkpoint signing key) must persist across process restarts (load-or-create on disk or via environment), never ephemeral in-memory only.
 
 ## Client SDK Cryptography
 

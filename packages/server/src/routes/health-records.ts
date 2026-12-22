@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import type { Pool } from 'pg';
-import type { AuditEntryRecord, AuditService } from '../audit/audit-service.js';
+import type { PoolClient } from 'pg';
+import type { AuditService } from '../audit/audit-service.js';
 import { authenticateRequest } from '../auth/middleware.js';
-import { withTenantTransaction } from '../db/pool.js';
 
 interface CreateHealthRecordBody {
   id?: string;
@@ -73,7 +72,7 @@ function toRecordDto(row: HealthRecordRow, versions: HealthRecordVersionRow[]) {
 }
 
 async function fetchRecordVersions(
-  client: import('pg').PoolClient,
+  client: PoolClient,
   healthRecordId: string,
 ): Promise<HealthRecordVersionRow[]> {
   const { rows } = await client.query<HealthRecordVersionRow>(
@@ -88,7 +87,6 @@ async function fetchRecordVersions(
 
 export function registerHealthRecordRoutes(
   app: FastifyInstance,
-  appPool: Pool,
   auditService: AuditService,
   jwtSecret: string,
 ): void {
@@ -115,62 +113,63 @@ export function registerHealthRecordRoutes(
       return reply.code(400).send({ error: 'Missing required HealthRecord encryption fields' });
     }
 
-    const result = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
-      const { rows: tenantRows } = await client.query<{
-        current_vault_epoch: number;
-        shredded_at: Date | null;
-      }>(`SELECT current_vault_epoch, shredded_at FROM tenants WHERE id = $1 LIMIT 1`, [
-        auth.tenantId,
-      ]);
+    const result = await auditService.withAuditedTenantTransaction(
+      auth.tenantId,
+      async (client, recordAudit) => {
+        const { rows: tenantRows } = await client.query<{
+          current_vault_epoch: number;
+          shredded_at: Date | null;
+        }>(`SELECT current_vault_epoch, shredded_at FROM tenants WHERE id = $1 LIMIT 1`, [
+          auth.tenantId,
+        ]);
 
-      const tenant = tenantRows[0];
-      if (!tenant || tenant.shredded_at) {
-        return { status: 409 as const, error: 'Tenant is shredded or unavailable' };
-      }
-      if (body.vaultKeyEpoch !== tenant.current_vault_epoch) {
-        return {
-          status: 409 as const,
-          error: `Vault key epoch mismatch: expected active epoch ${tenant.current_vault_epoch}`,
-        };
-      }
+        const tenant = tenantRows[0];
+        if (!tenant || tenant.shredded_at) {
+          return { status: 409 as const, error: 'Tenant is shredded or unavailable' };
+        }
+        if (body.vaultKeyEpoch !== tenant.current_vault_epoch) {
+          return {
+            status: 409 as const,
+            error: `Vault key epoch mismatch: expected active epoch ${tenant.current_vault_epoch}`,
+          };
+        }
 
-      const { rows: recordRows } = await client.query<HealthRecordRow>(
-        `INSERT INTO health_records (
-           id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch
-         )
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at`,
-        [body.id, auth.tenantId, body.employeeBlindIndex, body.wrappedDek, body.vaultKeyEpoch],
-      );
+        const { rows: recordRows } = await client.query<HealthRecordRow>(
+          `INSERT INTO health_records (
+             id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch
+           )
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at`,
+          [body.id, auth.tenantId, body.employeeBlindIndex, body.wrappedDek, body.vaultKeyEpoch],
+        );
 
-      const versionId = randomUUID();
-      const { rows: versionRows } = await client.query<HealthRecordVersionRow>(
-        `INSERT INTO health_record_versions (
-           id, tenant_id, health_record_id, version_number, ciphertext, iv, created_by_member_id
-         )
-         VALUES ($1, $2, $3, 1, $4, $5, $6)
-         RETURNING id, health_record_id, version_number, ciphertext, iv, created_by_member_id, created_at`,
-        [versionId, auth.tenantId, body.id, body.ciphertext, body.iv, auth.sub],
-      );
+        const versionId = randomUUID();
+        const { rows: versionRows } = await client.query<HealthRecordVersionRow>(
+          `INSERT INTO health_record_versions (
+             id, tenant_id, health_record_id, version_number, ciphertext, iv, created_by_member_id
+           )
+           VALUES ($1, $2, $3, 1, $4, $5, $6)
+           RETURNING id, health_record_id, version_number, ciphertext, iv, created_by_member_id, created_at`,
+          [versionId, auth.tenantId, body.id, body.ciphertext, body.iv, auth.sub],
+        );
 
-      const auditEntry = await auditService.appendInTransaction(client, {
-        tenantId: auth.tenantId,
-        actorMemberId: auth.sub,
-        actorRoleCapability: auth.roleCapability,
-        action: 'WRITE',
-        targetType: 'HealthRecord',
-        targetId: recordRows[0]!.id,
-        outcome: 'ALLOWED',
-      });
+        await recordAudit({
+          actorMemberId: auth.sub,
+          actorRoleCapability: auth.roleCapability,
+          action: 'WRITE',
+          targetType: 'HealthRecord',
+          targetId: recordRows[0]!.id,
+          outcome: 'ALLOWED',
+        });
 
-      return { status: 201 as const, record: toRecordDto(recordRows[0]!, versionRows), auditEntry };
-    });
+        return { status: 201 as const, record: toRecordDto(recordRows[0]!, versionRows) };
+      },
+    );
 
     if (result.status !== 201) {
       return reply.code(result.status).send({ error: result.error });
     }
 
-    auditService.commitCheckpoint(result.auditEntry);
     return reply.code(201).send(result.record);
   });
 
@@ -188,10 +187,9 @@ export function registerHealthRecordRoutes(
       return reply.code(400).send({ error: 'blindIndex query parameter is required' });
     }
 
-    const { records, auditEntry } = await withTenantTransaction(
-      appPool,
+    const records = await auditService.withAuditedTenantTransaction(
       auth.tenantId,
-      async (client) => {
+      async (client, recordAudit) => {
         const { rows: recordRows } = await client.query<HealthRecordRow>(
           `SELECT id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at
            FROM health_records
@@ -221,8 +219,7 @@ export function registerHealthRecordRoutes(
           mappedRecords = recordRows.map((r) => toRecordDto(r, versionsByRecord.get(r.id) ?? []));
         }
 
-        const entry = await auditService.appendInTransaction(client, {
-          tenantId: auth.tenantId,
+        await recordAudit({
           actorMemberId: auth.sub,
           actorRoleCapability: auth.roleCapability,
           action: 'READ',
@@ -231,11 +228,10 @@ export function registerHealthRecordRoutes(
           outcome: 'ALLOWED',
         });
 
-        return { records: mappedRecords, auditEntry: entry };
+        return mappedRecords;
       },
     );
 
-    auditService.commitCheckpoint(auditEntry);
     return reply.send({ records });
   });
 
@@ -248,49 +244,48 @@ export function registerHealthRecordRoutes(
       return reply.code(403).send({ error: 'Only RecordHolders may read HealthRecords' });
     }
 
-    const result = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
-      const { rows: recordRows } = await client.query<HealthRecordRow>(
-        `SELECT id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at
-         FROM health_records
-         WHERE id = $1
-         LIMIT 1`,
-        [request.params.id],
-      );
+    const record = await auditService.withAuditedTenantTransaction(
+      auth.tenantId,
+      async (client, recordAudit) => {
+        const { rows: recordRows } = await client.query<HealthRecordRow>(
+          `SELECT id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at
+           FROM health_records
+           WHERE id = $1
+           LIMIT 1`,
+          [request.params.id],
+        );
 
-      if (recordRows.length === 0) {
-        const auditEntry = await auditService.appendInTransaction(client, {
-          tenantId: auth.tenantId,
+        if (recordRows.length === 0) {
+          await recordAudit({
+            actorMemberId: auth.sub,
+            actorRoleCapability: auth.roleCapability,
+            action: 'DENIED',
+            targetType: 'HealthRecord',
+            targetId: request.params.id,
+            outcome: 'DENIED',
+          });
+          return null;
+        }
+
+        const versionRows = await fetchRecordVersions(client, request.params.id);
+        await recordAudit({
           actorMemberId: auth.sub,
           actorRoleCapability: auth.roleCapability,
-          action: 'DENIED',
+          action: 'READ',
           targetType: 'HealthRecord',
           targetId: request.params.id,
-          outcome: 'DENIED',
+          outcome: 'ALLOWED',
         });
-        return { record: null, auditEntry };
-      }
 
-      const versionRows = await fetchRecordVersions(client, request.params.id);
-      const auditEntry = await auditService.appendInTransaction(client, {
-        tenantId: auth.tenantId,
-        actorMemberId: auth.sub,
-        actorRoleCapability: auth.roleCapability,
-        action: 'READ',
-        targetType: 'HealthRecord',
-        targetId: request.params.id,
-        outcome: 'ALLOWED',
-      });
+        return toRecordDto(recordRows[0]!, versionRows);
+      },
+    );
 
-      return { record: toRecordDto(recordRows[0]!, versionRows), auditEntry };
-    });
-
-    auditService.commitCheckpoint(result.auditEntry);
-
-    if (!result.record) {
+    if (!record) {
       return reply.code(404).send({ error: 'HealthRecord not found' });
     }
 
-    return reply.send(result.record);
+    return reply.send(record);
   });
 
   app.post<{ Params: HealthRecordParams; Body: AppendVersionBody }>(
@@ -319,86 +314,78 @@ export function registerHealthRecordRoutes(
           .send({ error: 'versionNumber (>= 1), ciphertext, and iv are required' });
       }
 
-      const result = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
-        const { rows: recordRows } = await client.query<HealthRecordRow>(
-          `SELECT id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at
-           FROM health_records
-           WHERE id = $1
-           FOR UPDATE`,
-          [request.params.id],
-        );
+      const result = await auditService.withAuditedTenantTransaction(
+        auth.tenantId,
+        async (client, recordAudit) => {
+          const { rows: recordRows } = await client.query<HealthRecordRow>(
+            `SELECT id, tenant_id, employee_blind_index, wrapped_dek, vault_key_epoch, shredded_at, created_at
+             FROM health_records
+             WHERE id = $1
+             FOR UPDATE`,
+            [request.params.id],
+          );
 
-        if (recordRows.length === 0) {
-          const auditEntry = await auditService.appendInTransaction(client, {
-            tenantId: auth.tenantId,
+          if (recordRows.length === 0) {
+            await recordAudit({
+              actorMemberId: auth.sub,
+              actorRoleCapability: auth.roleCapability,
+              action: 'DENIED',
+              targetType: 'HealthRecord',
+              targetId: request.params.id,
+              outcome: 'DENIED',
+            });
+            return { status: 404 as const, error: 'HealthRecord not found' };
+          }
+
+          const recordRow = recordRows[0]!;
+          if (recordRow.shredded_at || !recordRow.wrapped_dek) {
+            return { status: 409 as const, error: 'Cannot version a shredded HealthRecord' };
+          }
+
+          const { rows: maxRows } = await client.query<{ max_version: number }>(
+            `SELECT COALESCE(MAX(version_number), 0)::int AS max_version
+             FROM health_record_versions
+             WHERE health_record_id = $1`,
+            [recordRow.id],
+          );
+          const expectedVersion = (maxRows[0]?.max_version ?? 0) + 1;
+          if (body.versionNumber !== expectedVersion) {
+            return {
+              status: 409 as const,
+              error: `Version conflict: expected version ${expectedVersion}`,
+            };
+          }
+
+          const versionId = randomUUID();
+          await client.query(
+            `INSERT INTO health_record_versions (
+               id, tenant_id, health_record_id, version_number, ciphertext, iv, created_by_member_id
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+            [
+              versionId,
+              auth.tenantId,
+              recordRow.id,
+              body.versionNumber,
+              body.ciphertext,
+              body.iv,
+              auth.sub,
+            ],
+          );
+
+          const versionRows = await fetchRecordVersions(client, recordRow.id);
+          await recordAudit({
             actorMemberId: auth.sub,
             actorRoleCapability: auth.roleCapability,
-            action: 'DENIED',
+            action: 'WRITE',
             targetType: 'HealthRecord',
-            targetId: request.params.id,
-            outcome: 'DENIED',
+            targetId: recordRow.id,
+            outcome: 'ALLOWED',
           });
-          return { status: 404 as const, error: 'HealthRecord not found', auditEntry };
-        }
 
-        const recordRow = recordRows[0]!;
-        if (recordRow.shredded_at || !recordRow.wrapped_dek) {
-          return {
-            status: 409 as const,
-            error: 'Cannot version a shredded HealthRecord',
-            auditEntry: null as AuditEntryRecord | null,
-          };
-        }
-
-        const { rows: maxRows } = await client.query<{ max_version: number }>(
-          `SELECT COALESCE(MAX(version_number), 0)::int AS max_version
-           FROM health_record_versions
-           WHERE health_record_id = $1`,
-          [recordRow.id],
-        );
-        const expectedVersion = (maxRows[0]?.max_version ?? 0) + 1;
-        if (body.versionNumber !== expectedVersion) {
-          return {
-            status: 409 as const,
-            error: `Version conflict: expected version ${expectedVersion}`,
-            auditEntry: null as AuditEntryRecord | null,
-          };
-        }
-
-        const versionId = randomUUID();
-        await client.query(
-          `INSERT INTO health_record_versions (
-             id, tenant_id, health_record_id, version_number, ciphertext, iv, created_by_member_id
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-          [
-            versionId,
-            auth.tenantId,
-            recordRow.id,
-            body.versionNumber,
-            body.ciphertext,
-            body.iv,
-            auth.sub,
-          ],
-        );
-
-        const versionRows = await fetchRecordVersions(client, recordRow.id);
-        const auditEntry = await auditService.appendInTransaction(client, {
-          tenantId: auth.tenantId,
-          actorMemberId: auth.sub,
-          actorRoleCapability: auth.roleCapability,
-          action: 'WRITE',
-          targetType: 'HealthRecord',
-          targetId: recordRow.id,
-          outcome: 'ALLOWED',
-        });
-
-        return { status: 201 as const, record: toRecordDto(recordRow, versionRows), auditEntry };
-      });
-
-      if (result.auditEntry) {
-        auditService.commitCheckpoint(result.auditEntry);
-      }
+          return { status: 201 as const, record: toRecordDto(recordRow, versionRows) };
+        },
+      );
 
       if (result.status !== 201) {
         return reply.code(result.status).send({ error: result.error });

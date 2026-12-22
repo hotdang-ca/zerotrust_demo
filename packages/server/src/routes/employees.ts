@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
+import type { AuditService } from '../audit/audit-service.js';
 import { authenticateRequest } from '../auth/middleware.js';
 import { withTenantTransaction } from '../db/pool.js';
 
@@ -30,6 +31,7 @@ function toEmployeeDto(row: EmployeeRow) {
 export function registerEmployeeRoutes(
   app: FastifyInstance,
   appPool: Pool,
+  auditService: AuditService,
   jwtSecret: string,
 ): void {
   app.post<{ Body: CreateEmployeeBody }>('/employees', async (request, reply) => {
@@ -37,6 +39,7 @@ export function registerEmployeeRoutes(
     if (!auth) return;
 
     if (auth.roleCapability !== 'TenantAdmin') {
+      await auditService.recordDenied(auth, 'Employee');
       return reply.code(403).send({ error: 'Only TenantAdmins may create Employees' });
     }
 
@@ -65,6 +68,7 @@ export function registerEmployeeRoutes(
     if (!auth) return;
 
     if (auth.roleCapability !== 'TenantAdmin' && auth.roleCapability !== 'RecordHolder') {
+      await auditService.recordDenied(auth, 'Employee');
       return reply
         .code(403)
         .send({ error: 'Only TenantAdmins and RecordHolders may view Employees' });

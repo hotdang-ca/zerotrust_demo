@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
-import type { AuditEntryRecord, AuditService } from '../audit/audit-service.js';
+import type { AuditService } from '../audit/audit-service.js';
 import { authenticateRequest } from '../auth/middleware.js';
 import { withTenantTransaction } from '../db/pool.js';
 import type { RoleCapability } from '../types.js';
@@ -73,27 +73,29 @@ export function registerKeyRoutes(
         .send({ error: 'targetMemberId, epoch (>= 1), and wrappedVaultBundle are required' });
     }
 
-    const result = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
-      const { rows: tenantRows } = await client.query<{
-        current_vault_epoch: number;
-        shredded_at: Date | null;
-      }>(`SELECT current_vault_epoch, shredded_at FROM tenants WHERE id = $1 LIMIT 1`, [
-        auth.tenantId,
-      ]);
+    const result = await auditService.withAuditedTenantTransaction(
+      auth.tenantId,
+      async (client, recordAudit) => {
+        const { rows: tenantRows } = await client.query<{
+          current_vault_epoch: number;
+          shredded_at: Date | null;
+        }>(`SELECT current_vault_epoch, shredded_at FROM tenants WHERE id = $1 LIMIT 1`, [
+          auth.tenantId,
+        ]);
 
-      const tenant = tenantRows[0];
-      if (!tenant || tenant.shredded_at) {
-        return { status: 409 as const, error: 'Tenant is shredded or unavailable' };
-      }
-      if (body.epoch !== tenant.current_vault_epoch) {
-        return {
-          status: 409 as const,
-          error: `Vault key epoch mismatch: expected active epoch ${tenant.current_vault_epoch}`,
-        };
-      }
+        const tenant = tenantRows[0];
+        if (!tenant || tenant.shredded_at) {
+          return { status: 409 as const, error: 'Tenant is shredded or unavailable' };
+        }
+        if (body.epoch !== tenant.current_vault_epoch) {
+          return {
+            status: 409 as const,
+            error: `Vault key epoch mismatch: expected active epoch ${tenant.current_vault_epoch}`,
+          };
+        }
 
-      const { rows: callerRows } = await client.query<{ id: string }>(
-        `SELECT tvk.id
+        const { rows: callerRows } = await client.query<{ id: string }>(
+          `SELECT tvk.id
          FROM members m
          JOIN roles r ON r.id = m.role_id
          JOIN tenant_vault_keys tvk ON tvk.member_id = m.id
@@ -103,89 +105,84 @@ export function registerKeyRoutes(
            AND tvk.epoch = $2
            AND tvk.is_recovery_slot = false
          LIMIT 1`,
-        [auth.sub, body.epoch],
-      );
-      if (callerRows.length === 0) {
-        return {
-          status: 403 as const,
-          error: 'Caller must be an active RecordHolder holding the active Vault Key',
-        };
-      }
+          [auth.sub, body.epoch],
+        );
+        if (callerRows.length === 0) {
+          return {
+            status: 403 as const,
+            error: 'Caller must be an active RecordHolder holding the active Vault Key',
+          };
+        }
 
-      const { rows: targetRows } = await client.query<{
-        id: string;
-        active: boolean;
-        role_capability: RoleCapability;
-      }>(
-        `SELECT m.id, m.active, r.capability AS role_capability
+        const { rows: targetRows } = await client.query<{
+          id: string;
+          active: boolean;
+          role_capability: RoleCapability;
+        }>(
+          `SELECT m.id, m.active, r.capability AS role_capability
          FROM members m
          JOIN roles r ON r.id = m.role_id
          WHERE m.id = $1
          LIMIT 1`,
-        [body.targetMemberId],
-      );
+          [body.targetMemberId],
+        );
 
-      const target = targetRows[0];
-      if (!target) {
-        return { status: 404 as const, error: 'Target Member not found' };
-      }
-      if (!target.active || target.role_capability !== 'RecordHolder') {
-        return {
-          status: 409 as const,
-          error: 'Vault Key access may only be granted to an active RecordHolder',
-        };
-      }
+        const target = targetRows[0];
+        if (!target) {
+          return { status: 404 as const, error: 'Target Member not found' };
+        }
+        if (!target.active || target.role_capability !== 'RecordHolder') {
+          return {
+            status: 409 as const,
+            error: 'Vault Key access may only be granted to an active RecordHolder',
+          };
+        }
 
-      const { rows: existingRows } = await client.query<{ id: string }>(
-        `SELECT id
+        const { rows: existingRows } = await client.query<{ id: string }>(
+          `SELECT id
          FROM tenant_vault_keys
          WHERE member_id = $1
            AND epoch = $2
            AND is_recovery_slot = false
          LIMIT 1`,
-        [target.id, body.epoch],
-      );
-      if (existingRows.length > 0) {
-        return {
-          status: 409 as const,
-          error: 'Target RecordHolder already has a wrapped Vault Key for this epoch',
-        };
-      }
+          [target.id, body.epoch],
+        );
+        if (existingRows.length > 0) {
+          return {
+            status: 409 as const,
+            error: 'Target RecordHolder already has a wrapped Vault Key for this epoch',
+          };
+        }
 
-      await client.query(
-        `INSERT INTO tenant_vault_keys (
+        await client.query(
+          `INSERT INTO tenant_vault_keys (
            id, tenant_id, epoch, member_id, is_recovery_slot, wrapped_vault_bundle
          )
          VALUES ($1, $2, $3, $4, false, $5)`,
-        [randomUUID(), auth.tenantId, body.epoch, target.id, body.wrappedVaultBundle],
-      );
+          [randomUUID(), auth.tenantId, body.epoch, target.id, body.wrappedVaultBundle],
+        );
 
-      const auditEntry = await auditService.appendInTransaction(client, {
-        tenantId: auth.tenantId,
-        actorMemberId: auth.sub,
-        actorRoleCapability: auth.roleCapability,
-        action: 'KEY_GRANT',
-        targetType: 'Member',
-        targetId: target.id,
-        outcome: 'ALLOWED',
-      });
+        await recordAudit({
+          actorMemberId: auth.sub,
+          actorRoleCapability: auth.roleCapability,
+          action: 'KEY_GRANT',
+          targetType: 'Member',
+          targetId: target.id,
+          outcome: 'ALLOWED',
+        });
 
-      return {
-        status: 201 as const,
-        grant: {
-          memberId: target.id,
-          epoch: body.epoch,
-        },
-        auditEntry: auditEntry as AuditEntryRecord | null,
-      };
-    });
+        return {
+          status: 201 as const,
+          grant: {
+            memberId: target.id,
+            epoch: body.epoch,
+          },
+        };
+      },
+    );
 
     if (result.status !== 201) {
       return reply.code(result.status).send({ error: result.error });
-    }
-
-    if (result.auditEntry) {
-      auditService.commitCheckpoint(result.auditEntry);
     }
 
     return reply.code(201).send(result.grant);
