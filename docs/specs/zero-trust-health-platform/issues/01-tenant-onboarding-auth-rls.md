@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Docker Compose boots PostgreSQL with migrations applied and `ENABLE` + `FORCE ROW LEVEL SECURITY` active on all tenant-scoped tables for the non-superuser application role.
-- [ ] Onboarding a **Tenant** via the Client SDK generates an epoch-1 **Tenant** Vault Bundle (Vault Key + Blind Index Key) and 3 **RecoveryShares** (2-of-3 threshold) strictly on the client, uploading only wrapped keys and a recovery slot to the server.
-- [ ] **Member** registration and login use client-side split password derivation so the server authenticates sessions with JWTs while never receiving the raw password or decrypted private key.
-- [ ] The Client SDK exposes a clean `KeyWrappingProvider` interface with a default client-side asymmetric implementation (preserving the seam for future HYOK/Tenant-KMS per ADR-0001).
-- [ ] Automated integration tests onboard two **Tenants** (e.g., Acme Corp and Globex Corp), authenticate their initial **TenantAdmin** and **RecordHolder** **Members**, and prove via raw SQL inspection that zero raw passwords, zero decrypted private keys, and zero unwrapped Vault Keys exist in PostgreSQL.
+- [x] Docker Compose boots PostgreSQL with migrations applied and `ENABLE` + `FORCE ROW LEVEL SECURITY` active on all tenant-scoped tables for the non-superuser application role.
+- [x] Onboarding a **Tenant** via the Client SDK generates an epoch-1 **Tenant** Vault Bundle (Vault Key + Blind Index Key) and 3 **RecoveryShares** (2-of-3 threshold) strictly on the client, uploading only wrapped keys and a recovery slot to the server.
+- [x] **Member** registration and login use client-side split password derivation so the server authenticates sessions with JWTs while never receiving the raw password or decrypted private key.
+- [x] The Client SDK exposes a clean `KeyWrappingProvider` interface with a default client-side asymmetric implementation (preserving the seam for future HYOK/Tenant-KMS per ADR-0001).
+- [x] Automated integration tests onboard two **Tenants** (e.g., Acme Corp and Globex Corp), authenticate their initial **TenantAdmin** and **RecordHolder** **Members**, and prove via raw SQL inspection that zero raw passwords, zero decrypted private keys, and zero unwrapped Vault Keys exist in PostgreSQL.

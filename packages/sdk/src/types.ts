@@ -1,0 +1,63 @@
+export type RoleCapability = 'RecordHolder' | 'TenantAdmin' | 'TenantManager';
+
+export type RecoveryShare = string & { readonly __brand: 'RecoveryShare' };
+
+export interface PreparedMemberCredentials {
+  kdfSaltBase64: string;
+  authKeyBase64: string;
+  publicKeyBase64: string;
+  encryptedPrivateKeyBase64: string;
+  privateKeyIvBase64: string;
+}
+
+export interface TenantSummary {
+  id: string;
+  name: string;
+  currentVaultEpoch: number;
+  rotationRequired: boolean;
+  shreddedAt: string | null;
+}
+
+export interface RoleSummary {
+  id: string;
+  capability: RoleCapability;
+  displayName: string;
+}
+
+export interface MemberSummary {
+  id: string;
+  tenantId: string;
+  email: string;
+  roleId: string;
+  roleCapability: RoleCapability;
+  roleDisplayName: string;
+  publicKey: string;
+  active: boolean;
+}
+
+export interface TenantVaultBundle {
+  epoch: number;
+  vaultKeyBase64: string;
+  blindIndexKeyBase64: string;
+}
+
+export interface OnboardTenantInput {
+  tenantName: string;
+  admin: { email: string; password: string };
+  recordHolder: { email: string; password: string };
+}
+
+export interface OnboardTenantResult {
+  tenant: TenantSummary;
+  roles: RoleSummary[];
+  admin: MemberSummary;
+  recordHolder: MemberSummary;
+  recoveryShares: RecoveryShare[];
+  vaultBundle: TenantVaultBundle;
+}
+
+export interface AuthenticatedSession {
+  token: string;
+  member: MemberSummary;
+  privateKey: CryptoKey;
+}
