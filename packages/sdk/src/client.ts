@@ -20,6 +20,7 @@ import type {
   AuthenticatedSession,
   CreateEmployeeInput,
   CreateHealthRecordInput,
+  CreateMemberInput,
   DecryptedHealthRecord,
   EmployeeSummary,
   EncryptedHealthRecord,
@@ -28,9 +29,11 @@ import type {
   OnboardTenantInput,
   OnboardTenantResult,
   PreparedMemberCredentials,
+  RoleCapability,
   RoleSummary,
   TenantSummary,
   TenantVaultBundle,
+  VaultKeyGrantResult,
 } from './types.js';
 
 export class ApiError extends Error {
@@ -205,6 +208,81 @@ export class ZeroTrustClient {
     return this.keyProvider.unwrapVaultKey(resp.wrappedVaultBundle, {
       privateKey: this.session.privateKey,
     });
+  }
+
+  async grantVaultKey(targetMemberId: string): Promise<VaultKeyGrantResult> {
+    const [vaultBundle, members] = await Promise.all([
+      this.fetchAndUnwrapVaultBundle(),
+      this.listMembers(),
+    ]);
+
+    const target = members.find((m) => m.id === targetMemberId);
+    if (!target) {
+      throw new ApiError(404, `Target Member ${targetMemberId} not found in Tenant`);
+    }
+
+    const wrappedVaultBundle = await this.keyProvider.wrapVaultKey(vaultBundle, {
+      publicKeyBase64: target.publicKey,
+    });
+
+    return requestJson<VaultKeyGrantResult>(this.baseUrl, '/keys/grant', {
+      method: 'POST',
+      headers: this.authHeaders(),
+      body: JSON.stringify({
+        targetMemberId,
+        epoch: vaultBundle.epoch,
+        wrappedVaultBundle,
+      }),
+    });
+  }
+
+  async listRoles(): Promise<RoleSummary[]> {
+    const resp = await requestJson<{ roles: RoleSummary[] }>(this.baseUrl, '/roles', {
+      method: 'GET',
+      headers: this.authHeaders(),
+    });
+    return resp.roles;
+  }
+
+  async renameRole(roleId: string, displayName: string): Promise<RoleSummary> {
+    return requestJson<RoleSummary>(this.baseUrl, `/roles/${encodeURIComponent(roleId)}`, {
+      method: 'PATCH',
+      headers: this.authHeaders(),
+      body: JSON.stringify({ displayName }),
+    });
+  }
+
+  async listMembers(): Promise<MemberSummary[]> {
+    const resp = await requestJson<{ members: MemberSummary[] }>(this.baseUrl, '/members', {
+      method: 'GET',
+      headers: this.authHeaders(),
+    });
+    return resp.members;
+  }
+
+  async createMember(input: CreateMemberInput): Promise<MemberSummary> {
+    const creds = await prepareMemberCredentials(input.password);
+    return requestJson<MemberSummary>(this.baseUrl, '/members', {
+      method: 'POST',
+      headers: this.authHeaders(),
+      body: JSON.stringify({
+        email: input.email,
+        roleCapability: input.roleCapability,
+        ...creds,
+      }),
+    });
+  }
+
+  async assignMemberRole(memberId: string, roleCapability: RoleCapability): Promise<MemberSummary> {
+    return requestJson<MemberSummary>(
+      this.baseUrl,
+      `/members/${encodeURIComponent(memberId)}/role`,
+      {
+        method: 'PATCH',
+        headers: this.authHeaders(),
+        body: JSON.stringify({ roleCapability }),
+      },
+    );
   }
 
   async createEmployee(input: CreateEmployeeInput): Promise<EmployeeSummary> {

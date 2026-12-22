@@ -27,6 +27,7 @@ export type {
   AuthenticatedSession,
   CreateEmployeeInput,
   CreateHealthRecordInput,
+  CreateMemberInput,
   DecryptedHealthRecord,
   DecryptedHealthRecordVersion,
   EmployeeSummary,
@@ -42,4 +43,5 @@ export type {
   RoleSummary,
   TenantSummary,
   TenantVaultBundle,
+  VaultKeyGrantResult,
 } from './types.js';

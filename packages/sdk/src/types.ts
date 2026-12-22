@@ -62,6 +62,17 @@ export interface AuthenticatedSession {
   privateKey: CryptoKey;
 }
 
+export interface CreateMemberInput {
+  email: string;
+  password: string;
+  roleCapability: RoleCapability;
+}
+
+export interface VaultKeyGrantResult {
+  memberId: string;
+  epoch: number;
+}
+
 export interface CreateEmployeeInput {
   employeeCode: string;
   fullName: string;

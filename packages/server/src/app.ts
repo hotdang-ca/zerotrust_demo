@@ -5,7 +5,9 @@ import { registerAuthRoutes } from './routes/auth.js';
 import { registerEmployeeRoutes } from './routes/employees.js';
 import { registerHealthRecordRoutes } from './routes/health-records.js';
 import { registerKeyRoutes } from './routes/keys.js';
+import { registerMemberRoutes } from './routes/members.js';
 import { registerOnboardingRoutes } from './routes/onboarding.js';
+import { registerRoleRoutes } from './routes/roles.js';
 
 export interface AppOptions {
   appPool: Pool;
@@ -30,6 +32,8 @@ export function buildApp(options: AppOptions): FastifyInstance {
   registerOnboardingRoutes(app, appPool);
   registerAuthRoutes(app, appPool, jwtSecret);
   registerKeyRoutes(app, appPool, jwtSecret);
+  registerRoleRoutes(app, appPool, jwtSecret);
+  registerMemberRoutes(app, appPool, jwtSecret);
   registerEmployeeRoutes(app, appPool, jwtSecret);
   registerHealthRecordRoutes(app, appPool, jwtSecret);
 
