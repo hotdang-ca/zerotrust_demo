@@ -15,7 +15,11 @@ import {
 import { deriveSplitKeys } from './crypto/kdf.js';
 import { ClientAsymmetricKeyProvider, type KeyWrappingProvider } from './crypto/key-provider.js';
 import { splitSecret } from './crypto/shamir.js';
-import { generateVaultBundle, wrapVaultBundleWithRecoveryKey } from './crypto/vault.js';
+import {
+  generateVaultBundle,
+  rotateVaultBundle,
+  wrapVaultBundleWithRecoveryKey,
+} from './crypto/vault.js';
 import type {
   AuditEntriesResponse,
   AuditVerificationResult,
@@ -38,6 +42,8 @@ import type {
   TenantSummary,
   TenantVaultBundle,
   VaultKeyGrantResult,
+  VaultKeyRotationResult,
+  VaultRotationContext,
 } from './types.js';
 
 export class ApiError extends Error {
@@ -54,7 +60,7 @@ async function requestJson<T>(baseUrl: string, path: string, init: RequestInit =
   const response = await fetch(`${baseUrl}${path}`, {
     ...init,
     headers: {
-      'content-type': 'application/json',
+      ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}),
       ...(init.headers ?? {}),
     },
   });
@@ -240,6 +246,96 @@ export class ZeroTrustClient {
     });
   }
 
+  async getVaultRotationContext(): Promise<VaultRotationContext> {
+    return requestJson<VaultRotationContext>(this.baseUrl, '/keys/rotation-context', {
+      method: 'GET',
+      headers: this.authHeaders(),
+    });
+  }
+
+  async rotateVaultKey(): Promise<VaultKeyRotationResult> {
+    const [currentBundle, context] = await Promise.all([
+      this.fetchAndUnwrapVaultBundle(),
+      this.getVaultRotationContext(),
+    ]);
+
+    if (currentBundle.epoch !== context.currentEpoch) {
+      throw new Error(
+        `Local Vault Bundle epoch (${currentBundle.epoch}) does not match Tenant epoch (${context.currentEpoch})`,
+      );
+    }
+
+    const nextBundle = rotateVaultBundle(currentBundle);
+    const tenantId = this.session.member.tenantId;
+
+    const memberWrappedVaultBundles = await Promise.all(
+      context.activeRecordHolders.map(async (recipient) => ({
+        memberId: recipient.memberId,
+        wrappedVaultBundle: await this.keyProvider.wrapVaultKey(nextBundle, {
+          publicKeyBase64: recipient.publicKey,
+        }),
+      })),
+    );
+
+    const recoveryKey = randomBytes(32);
+    let recoveryWrappedVaultBundle: string;
+    let recoveryShares;
+    try {
+      recoveryWrappedVaultBundle = await wrapVaultBundleWithRecoveryKey(nextBundle, recoveryKey);
+      recoveryShares = splitSecret(recoveryKey, 3, 2);
+    } finally {
+      recoveryKey.fill(0);
+    }
+
+    const rewrappedRecords = await Promise.all(
+      context.recordsToRewrap.map(async (record) => {
+        const dek = await unwrapRecordDek(
+          record.wrappedDek,
+          currentBundle.vaultKeyBase64,
+          tenantId,
+          record.id,
+          record.vaultKeyEpoch,
+        );
+        try {
+          const wrappedDek = await wrapRecordDek(
+            dek,
+            nextBundle.vaultKeyBase64,
+            tenantId,
+            record.id,
+            nextBundle.epoch,
+          );
+          return {
+            healthRecordId: record.id,
+            wrappedDek,
+          };
+        } finally {
+          dek.fill(0);
+        }
+      }),
+    );
+
+    const result = await requestJson<{
+      epoch: number;
+      rotationRequired: boolean;
+      rewrappedRecordCount: number;
+      recipientCount: number;
+    }>(this.baseUrl, '/keys/rotate', {
+      method: 'POST',
+      headers: this.authHeaders(),
+      body: JSON.stringify({
+        newEpoch: nextBundle.epoch,
+        memberWrappedVaultBundles,
+        recoveryWrappedVaultBundle,
+        rewrappedRecords,
+      }),
+    });
+
+    return {
+      ...result,
+      recoveryShares,
+    };
+  }
+
   async listRoles(): Promise<RoleSummary[]> {
     const resp = await requestJson<{ roles: RoleSummary[] }>(this.baseUrl, '/roles', {
       method: 'GET',
@@ -285,6 +381,17 @@ export class ZeroTrustClient {
         method: 'PATCH',
         headers: this.authHeaders(),
         body: JSON.stringify({ roleCapability }),
+      },
+    );
+  }
+
+  async deactivateMember(memberId: string): Promise<MemberSummary> {
+    return requestJson<MemberSummary>(
+      this.baseUrl,
+      `/members/${encodeURIComponent(memberId)}/deactivate`,
+      {
+        method: 'POST',
+        headers: this.authHeaders(),
       },
     );
   }

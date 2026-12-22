@@ -6,6 +6,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { AuditService } from './audit/audit-service.js';
 import { ExternalCheckpointStore } from './audit/checkpoint-store.js';
+import { createAuthenticator } from './auth/middleware.js';
 import { registerAuditRoutes } from './routes/audit.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerDemoRoutes } from './routes/demo.js';
@@ -45,20 +46,21 @@ export function buildApp(options: AppOptions): FastifyInstance {
         join(tmpdir(), `zerotrust-checkpoints-${randomUUID()}.ndjson`),
     });
   const auditService = new AuditService(appPool, checkpointStore);
+  const authenticate = createAuthenticator(appPool, auditService, jwtSecret);
 
   app.get('/health', async () => ({ ok: true }));
 
   registerOnboardingRoutes(app, appPool);
   registerAuthRoutes(app, appPool, jwtSecret);
-  registerKeyRoutes(app, appPool, auditService, jwtSecret);
-  registerRoleRoutes(app, appPool, auditService, jwtSecret);
-  registerMemberRoutes(app, appPool, auditService, jwtSecret);
-  registerEmployeeRoutes(app, appPool, auditService, jwtSecret);
-  registerHealthRecordRoutes(app, auditService, jwtSecret);
-  registerAuditRoutes(app, auditService, jwtSecret);
+  registerKeyRoutes(app, appPool, auditService, authenticate);
+  registerRoleRoutes(app, appPool, auditService, authenticate);
+  registerMemberRoutes(app, appPool, auditService, authenticate);
+  registerEmployeeRoutes(app, appPool, auditService, authenticate);
+  registerHealthRecordRoutes(app, auditService, authenticate);
+  registerAuditRoutes(app, auditService, authenticate);
 
   if (options.demoMode === true && options.adminPool) {
-    registerDemoRoutes(app, options.adminPool, auditService, jwtSecret);
+    registerDemoRoutes(app, options.adminPool, auditService, authenticate);
   }
 
   return app;

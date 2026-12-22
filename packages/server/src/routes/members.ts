@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import type { AuditService } from '../audit/audit-service.js';
-import { authenticateRequest } from '../auth/middleware.js';
+import type { RequestAuthenticator } from '../auth/middleware.js';
 import { hashAuthKey } from '../auth/password.js';
 import { withTenantTransaction } from '../db/pool.js';
 import type { MemberCredentialPayload, RoleCapability } from '../types.js';
@@ -69,14 +69,73 @@ async function findRoleByCapability(
   return rows[0] ?? null;
 }
 
+async function fetchMemberForUpdate(
+  client: import('pg').PoolClient,
+  memberId: string,
+): Promise<MemberWithRoleRow | null> {
+  const { rows } = await client.query<MemberWithRoleRow>(
+    `SELECT
+       m.id,
+       m.tenant_id,
+       m.email,
+       m.role_id,
+       r.capability AS role_capability,
+       r.display_name AS role_display_name,
+       m.public_key,
+       m.active
+     FROM members m
+     JOIN roles r ON r.id = m.role_id
+     WHERE m.id = $1
+     FOR UPDATE OF m`,
+    [memberId],
+  );
+  return rows[0] ?? null;
+}
+
+async function revokeMemberVaultAccess(
+  client: import('pg').PoolClient,
+  recordAudit: (input: {
+    actorMemberId: string | null;
+    actorRoleCapability: RoleCapability | null;
+    action: 'KEY_REVOKE';
+    targetType: 'Member';
+    targetId: string | null;
+    outcome: 'ALLOWED';
+  }) => Promise<unknown>,
+  auth: { sub: string; tenantId: string; roleCapability: RoleCapability },
+  existing: MemberWithRoleRow,
+): Promise<void> {
+  const { rows: deletedKeys } = await client.query<{ id: string }>(
+    `DELETE FROM tenant_vault_keys
+     WHERE member_id = $1
+       AND is_recovery_slot = false
+     RETURNING id`,
+    [existing.id],
+  );
+
+  if ((existing.active && existing.role_capability === 'RecordHolder') || deletedKeys.length > 0) {
+    await client.query(`UPDATE tenants SET rotation_required = true WHERE id = $1`, [
+      auth.tenantId,
+    ]);
+    await recordAudit({
+      actorMemberId: auth.sub,
+      actorRoleCapability: auth.roleCapability,
+      action: 'KEY_REVOKE',
+      targetType: 'Member',
+      targetId: existing.id,
+      outcome: 'ALLOWED',
+    });
+  }
+}
+
 export function registerMemberRoutes(
   app: FastifyInstance,
   appPool: Pool,
   auditService: AuditService,
-  jwtSecret: string,
+  authenticate: RequestAuthenticator,
 ): void {
   app.get('/members', async (request, reply) => {
-    const auth = authenticateRequest(request, reply, jwtSecret);
+    const auth = await authenticate(request, reply);
     if (!auth) return;
 
     const members = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
@@ -101,7 +160,7 @@ export function registerMemberRoutes(
   });
 
   app.post<{ Body: CreateMemberBody }>('/members', async (request, reply) => {
-    const auth = authenticateRequest(request, reply, jwtSecret);
+    const auth = await authenticate(request, reply);
     if (!auth) return;
 
     if (auth.roleCapability !== 'TenantAdmin') {
@@ -171,7 +230,7 @@ export function registerMemberRoutes(
   app.patch<{ Params: MemberParams; Body: AssignMemberRoleBody }>(
     '/members/:id/role',
     async (request, reply) => {
-      const auth = authenticateRequest(request, reply, jwtSecret);
+      const auth = await authenticate(request, reply);
       if (!auth) return;
 
       if (auth.roleCapability !== 'TenantAdmin') {
@@ -184,40 +243,40 @@ export function registerMemberRoutes(
         return reply.code(400).send({ error: 'Valid roleCapability is required' });
       }
 
-      const updated = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
-        const role = await findRoleByCapability(client, roleCapability);
-        if (!role) {
-          return null;
-        }
+      const updated = await auditService.withAuditedTenantTransaction(
+        auth.tenantId,
+        async (client, recordAudit) => {
+          const role = await findRoleByCapability(client, roleCapability);
+          if (!role) {
+            return null;
+          }
 
-        const { rows } = await client.query<MemberRow>(
-          `UPDATE members
-           SET role_id = $1
-           WHERE id = $2
-           RETURNING id, tenant_id, email, role_id, public_key, active`,
-          [role.id, request.params.id],
-        );
+          const existing = await fetchMemberForUpdate(client, request.params.id);
+          if (!existing) {
+            return null;
+          }
 
-        const member = rows[0];
-        if (!member) {
-          return null;
-        }
-
-        if (role.capability !== 'RecordHolder') {
-          await client.query(
-            `DELETE FROM tenant_vault_keys
-             WHERE member_id = $1
-               AND is_recovery_slot = false`,
-            [member.id],
+          const { rows } = await client.query<MemberRow>(
+            `UPDATE members
+             SET role_id = $1
+             WHERE id = $2
+             RETURNING id, tenant_id, email, role_id, public_key, active`,
+            [role.id, request.params.id],
           );
-        }
 
-        return toMemberDto({
-          ...member,
-          role_capability: role.capability,
-          role_display_name: role.display_name,
-        });
-      });
+          const member = rows[0]!;
+
+          if (role.capability !== 'RecordHolder') {
+            await revokeMemberVaultAccess(client, recordAudit, auth, existing);
+          }
+
+          return toMemberDto({
+            ...member,
+            role_capability: role.capability,
+            role_display_name: role.display_name,
+          });
+        },
+      );
 
       if (!updated) {
         return reply.code(404).send({ error: 'Member or Role not found' });
@@ -226,4 +285,51 @@ export function registerMemberRoutes(
       return reply.send(updated);
     },
   );
+
+  app.post<{ Params: MemberParams }>('/members/:id/deactivate', async (request, reply) => {
+    const auth = await authenticate(request, reply);
+    if (!auth) return;
+
+    if (auth.roleCapability !== 'TenantAdmin') {
+      await auditService.recordDenied(auth, 'Member', request.params.id);
+      return reply.code(403).send({ error: 'Only TenantAdmins may deactivate Members' });
+    }
+
+    if (request.params.id === auth.sub) {
+      return reply.code(409).send({ error: 'TenantAdmin cannot deactivate their own account' });
+    }
+
+    const updated = await auditService.withAuditedTenantTransaction(
+      auth.tenantId,
+      async (client, recordAudit) => {
+        const existing = await fetchMemberForUpdate(client, request.params.id);
+        if (!existing) {
+          return null;
+        }
+
+        const { rows } = await client.query<MemberRow>(
+          `UPDATE members
+           SET active = false
+           WHERE id = $1
+           RETURNING id, tenant_id, email, role_id, public_key, active`,
+          [request.params.id],
+        );
+        const member = rows[0]!;
+
+        await revokeMemberVaultAccess(client, recordAudit, auth, existing);
+
+        return toMemberDto({
+          ...member,
+          role_capability: existing.role_capability,
+          role_display_name: existing.role_display_name,
+        });
+      },
+    );
+
+    if (!updated) {
+      return reply.code(404).send({ error: 'Member not found' });
+    }
+
+    return reply.send(updated);
+  });
 }

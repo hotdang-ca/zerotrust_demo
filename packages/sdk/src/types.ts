@@ -73,6 +73,33 @@ export interface VaultKeyGrantResult {
   epoch: number;
 }
 
+export interface RotationRecipient {
+  memberId: string;
+  email: string;
+  publicKey: string;
+}
+
+export interface RotationRecordEntry {
+  id: string;
+  wrappedDek: string;
+  vaultKeyEpoch: number;
+}
+
+export interface VaultRotationContext {
+  currentEpoch: number;
+  rotationRequired: boolean;
+  activeRecordHolders: RotationRecipient[];
+  recordsToRewrap: RotationRecordEntry[];
+}
+
+export interface VaultKeyRotationResult {
+  epoch: number;
+  rotationRequired: boolean;
+  rewrappedRecordCount: number;
+  recipientCount: number;
+  recoveryShares: RecoveryShare[];
+}
+
 export interface CreateEmployeeInput {
   employeeCode: string;
   fullName: string;

@@ -1,14 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import type { AuditService } from '../audit/audit-service.js';
-import { authenticateRequest } from '../auth/middleware.js';
+import type { RequestAuthenticator } from '../auth/middleware.js';
 
 export function registerAuditRoutes(
   app: FastifyInstance,
   auditService: AuditService,
-  jwtSecret: string,
+  authenticate: RequestAuthenticator,
 ): void {
   app.get('/audit', async (request, reply) => {
-    const auth = authenticateRequest(request, reply, jwtSecret);
+    const auth = await authenticate(request, reply);
     if (!auth) return;
 
     if (auth.roleCapability !== 'TenantAdmin' && auth.roleCapability !== 'RecordHolder') {
@@ -23,7 +23,7 @@ export function registerAuditRoutes(
   });
 
   app.get('/audit/verify', async (request, reply) => {
-    const auth = authenticateRequest(request, reply, jwtSecret);
+    const auth = await authenticate(request, reply);
     if (!auth) return;
 
     if (auth.roleCapability !== 'TenantAdmin' && auth.roleCapability !== 'RecordHolder') {

@@ -20,6 +20,7 @@ export { aesGcmDecryptJson, aesGcmEncryptJson } from './crypto/symmetric.js';
 export { deriveSplitKeys, type SplitPasswordKeys } from './crypto/kdf.js';
 export {
   generateVaultBundle,
+  rotateVaultBundle,
   unwrapVaultBundleWithRecoveryKey,
   wrapVaultBundleWithRecoveryKey,
 } from './crypto/vault.js';
@@ -45,6 +46,8 @@ export type {
   RecoveryShare,
   RoleCapability,
   RoleSummary,
+  RotationRecipient,
+  RotationRecordEntry,
   SignedAuditCheckpoint,
   TamperAuditInput,
   TamperAuditMode,
@@ -52,4 +55,6 @@ export type {
   TenantSummary,
   TenantVaultBundle,
   VaultKeyGrantResult,
+  VaultKeyRotationResult,
+  VaultRotationContext,
 } from './types.js';

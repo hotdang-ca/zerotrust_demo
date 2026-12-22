@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import type { AuditService } from '../audit/audit-service.js';
-import { authenticateRequest } from '../auth/middleware.js';
+import type { RequestAuthenticator } from '../auth/middleware.js';
 import { withTenantTransaction } from '../db/pool.js';
 import type { RoleCapability } from '../types.js';
 
@@ -31,10 +31,10 @@ export function registerRoleRoutes(
   app: FastifyInstance,
   appPool: Pool,
   auditService: AuditService,
-  jwtSecret: string,
+  authenticate: RequestAuthenticator,
 ): void {
   app.get('/roles', async (request, reply) => {
-    const auth = authenticateRequest(request, reply, jwtSecret);
+    const auth = await authenticate(request, reply);
     if (!auth) return;
 
     const roles = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
@@ -50,7 +50,7 @@ export function registerRoleRoutes(
   });
 
   app.patch<{ Params: RoleParams; Body: RenameRoleBody }>('/roles/:id', async (request, reply) => {
-    const auth = authenticateRequest(request, reply, jwtSecret);
+    const auth = await authenticate(request, reply);
     if (!auth) return;
 
     if (auth.roleCapability !== 'TenantAdmin') {

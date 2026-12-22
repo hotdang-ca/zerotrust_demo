@@ -10,6 +10,24 @@ export function generateVaultBundle(epoch: number): TenantVaultBundle {
   };
 }
 
+/**
+ * Mints a new Tenant Vault Bundle for `epoch + 1` with a fresh 256-bit `vaultKey`
+ * so revoked RecordHolders cannot unwrap re-wrapped or newly created DEKs.
+ *
+ * Blind-index rotation scope (spec.md / ADR-0002): `blindIndexKeyBase64` is
+ * intentionally retained across Vault Key epochs so existing `employee_blind_index`
+ * digests remain searchable without re-indexing every Employee record. A revoked
+ * RecordHolder with a cached prior-epoch bundle still cannot query the API (403)
+ * and cannot decrypt any re-wrapped or newly written HealthRecord DEK.
+ */
+export function rotateVaultBundle(currentBundle: TenantVaultBundle): TenantVaultBundle {
+  return {
+    epoch: currentBundle.epoch + 1,
+    vaultKeyBase64: toBase64(randomBytes(32)),
+    blindIndexKeyBase64: currentBundle.blindIndexKeyBase64,
+  };
+}
+
 interface RecoveryWrappedPayload {
   v: 1;
   alg: 'AES-256-GCM-RECOVERY';
