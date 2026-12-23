@@ -58,6 +58,14 @@ _Avoid_: Escrow agent, backup admin
 One cryptographic fragment of a **Tenant**'s recovery secret, useless on its own until combined with a threshold number of other shares from **Custodians**.
 _Avoid_: Backup key, recovery code
 
+**KeyAccessService**:
+The **Tenant**-operated service that enforces **Tenant** access policy and wraps or unwraps keys using the **Tenant**'s external KMS without exposing keys to the platform vendor.
+_Avoid_: KMS proxy, key server, escrow service
+
+**TenantMasterKey**:
+A **Tenant**-owned cryptographic key held inside the **Tenant**'s external KMS or HSM that wraps the **Tenant**'s Vault Key without ever leaving the KMS boundary.
+_Avoid_: CMK, KEK, root key, BYOK key
+
 **AuditEntry**:
 An immutable, tamper-evident record of an allowed or denied read, write, shred, or key-lifecycle action scoped to a **Tenant**, containing no sensitive record content.
 _Avoid_: Log, event, trail
