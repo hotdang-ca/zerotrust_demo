@@ -1,0 +1,17 @@
+{
+  "name": "@zerotrust/kms-proxy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.0.1",
+    "@zerotrust/sdk": "*",
+    "fastify": "^5.2.0"
+  }
+}

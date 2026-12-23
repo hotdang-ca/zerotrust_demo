@@ -5,6 +5,12 @@ export {
   type AsymmetricWrapTarget,
   type KeyWrappingProvider,
 } from './crypto/key-provider.js';
+export {
+  KmsKeyAccessError,
+  TenantKmsKeyProvider,
+  type KmsUnwrapCredentials,
+  type KmsWrapTarget,
+} from './crypto/kms-key-provider.js';
 export { computeEmployeeBlindIndex } from './crypto/blind-index.js';
 export {
   buildHealthRecordDekAad,
