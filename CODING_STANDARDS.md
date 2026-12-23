@@ -18,5 +18,5 @@ Judgement-call standards enforced during code review. Mechanical formatting, lin
 
 ## Adversarial & Integration Tests
 
-- **Exhaustive breach assertions**: Every vendor-breach test inspects raw PostgreSQL rows for all in-scope secret classes (raw passwords, decrypted private keys, unwrapped keys, plaintext `HealthRecord` content, and unblinded `Employee` links).
+- **Exhaustive breach assertions**: Every vendor-breach test inspects raw PostgreSQL rows for all in-scope secret classes (raw passwords, decrypted private keys, unwrapped keys, plaintext `HealthRecord` content, unblinded `Employee` links, and KMS / Tenant IdP credentials and tokens).
 - **Real seams**: Exercise the shared Client SDK against the live HTTP API and real PostgreSQL with RLS enabled; avoid mocking cryptography or database policies.

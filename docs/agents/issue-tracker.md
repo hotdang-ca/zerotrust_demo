@@ -17,7 +17,7 @@ Create a new file under `docs/specs/<feature-slug>/` (creating the directory if 
 
 ## When a skill says "fetch the relevant ticket"
 
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
+Read the file at the referenced path. The user will normally pass the path or the issue number directly. When a bare issue number matches files in multiple feature directories, filter to non-`done` issues and ask only if more than one open ticket matches.
 
 ## Wayfinding operations
 

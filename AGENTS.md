@@ -14,4 +14,4 @@ Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `doc
 
 ### Local environment
 
-Workspaces live under `packages/sdk`, `packages/server`, `packages/web`, and `packages/tests`. Integration tests require PostgreSQL running on `localhost:5433` — run `npm run db:up` before `npm test`.
+Integration tests require PostgreSQL running on `localhost:5433` — run `npm run db:up` before `npm test`.
