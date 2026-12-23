@@ -10,6 +10,8 @@
     "dev": "tsx src/index.ts"
   },
   "dependencies": {
+    "@azure/identity": "^4.14.1",
+    "@azure/keyvault-keys": "^4.11.0",
     "@fastify/cors": "^10.0.1",
     "@zerotrust/sdk": "*",
     "fastify": "^5.2.0"

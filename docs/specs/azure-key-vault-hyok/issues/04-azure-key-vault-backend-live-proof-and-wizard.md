@@ -4,9 +4,9 @@
 
 **Blocked by:** 03: HYOK kill-switch, Vault Key epoch rotation forward secrecy, and full-Tenant CryptoShredding
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `AzureKeyVaultBackend` implements `KmsBackend` using the official Azure Key Vault Keys and Azure Identity SDKs with Standard-tier RSA `RSA-OAEP-256` `wrapKey`/`unwrapKey` hybrid wrapping and real Azure Key Vault key enable/disable status toggles.
-- [ ] **KeyAccessService** selects `AzureKeyVaultBackend` when configured via environment variables (and defaults to `LocalKmsBackend` otherwise), keeping the vendor API server completely free of Azure SDK dependencies and credentials.
-- [ ] An env-gated live integration test (`npm run test:azure-kms`, skipped in default `npm test` unless `AZURE_KEY_VAULT_TEST=true`) proves end-to-end `tenant-kms` onboarding, encrypted **HealthRecord** decryption, real Azure Key Vault key-disable kill-switch failure, and key re-enable recovery against a live Azure Key Vault in `canadacentral`.
-- [ ] An interactive setup wizard (or guided bash script) walks a human through creating the Azure Resource Group, Standard Key Vault (`canadacentral`), RSA **TenantMasterKey**, and least-privilege Service Principal (`Key Vault Crypto User` / key management role) and outputs the required env vars without writing secrets to git.
+- [x] `AzureKeyVaultBackend` implements `KmsBackend` using the official Azure Key Vault Keys and Azure Identity SDKs with Standard-tier RSA `RSA-OAEP-256` `wrapKey`/`unwrapKey` hybrid wrapping and real Azure Key Vault key enable/disable status toggles.
+- [x] **KeyAccessService** selects `AzureKeyVaultBackend` when configured via environment variables (and defaults to `LocalKmsBackend` otherwise), keeping the vendor API server completely free of Azure SDK dependencies and credentials.
+- [x] An env-gated live integration test (`npm run test:azure-kms`, skipped in default `npm test` unless `AZURE_KEY_VAULT_TEST=true`) proves end-to-end `tenant-kms` onboarding, encrypted **HealthRecord** decryption, real Azure Key Vault key-disable kill-switch failure, and key re-enable recovery against a live Azure Key Vault in `canadacentral`.
+- [x] An interactive setup wizard (or guided bash script) walks a human through creating the Azure Resource Group, Standard Key Vault (`canadacentral`), RSA **TenantMasterKey**, and least-privilege Service Principal (`Key Vault Crypto User` / key management role) and outputs the required env vars without writing secrets to git.
