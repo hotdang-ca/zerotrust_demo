@@ -7,6 +7,7 @@ import {
   type AuditService,
 } from '../audit/audit-service.js';
 import type { RequestAuthenticator } from '../auth/middleware.js';
+import type { KeyProviderKind } from '../types.js';
 
 interface TamperAuditBody {
   mode?: 'single-row' | 'full-chain-rewrite';
@@ -39,8 +40,12 @@ export function registerDemoRoutes(
         current_vault_epoch: number;
         rotation_required: boolean;
         shredded_at: Date | null;
+        key_provider_kind: KeyProviderKind;
+        kms_endpoint: string | null;
+        kms_key_uri: string | null;
       }>(
-        `SELECT id, name, current_vault_epoch, rotation_required, shredded_at
+        `SELECT id, name, current_vault_epoch, rotation_required, shredded_at,
+                key_provider_kind, kms_endpoint, kms_key_uri
          FROM tenants
          WHERE id = $1
          LIMIT 1`,
@@ -80,13 +85,14 @@ export function registerDemoRoutes(
         epoch: number;
         member_id: string | null;
         is_recovery_slot: boolean;
+        is_kms_slot: boolean;
         wrapped_vault_bundle: string;
         created_at: Date;
       }>(
-        `SELECT id, epoch, member_id, is_recovery_slot, wrapped_vault_bundle, created_at
+        `SELECT id, epoch, member_id, is_recovery_slot, is_kms_slot, wrapped_vault_bundle, created_at
          FROM tenant_vault_keys
          WHERE tenant_id = $1
-         ORDER BY epoch DESC, is_recovery_slot ASC, created_at ASC`,
+         ORDER BY epoch DESC, is_kms_slot DESC, is_recovery_slot ASC, created_at ASC`,
         [auth.tenantId],
       ),
       adminPool.query<{
@@ -119,6 +125,9 @@ export function registerDemoRoutes(
         currentVaultEpoch: tenantRow.current_vault_epoch,
         rotationRequired: tenantRow.rotation_required,
         shreddedAt: tenantRow.shredded_at ? tenantRow.shredded_at.toISOString() : null,
+        keyProviderKind: tenantRow.key_provider_kind,
+        kmsEndpoint: tenantRow.kms_endpoint,
+        kmsKeyUri: tenantRow.kms_key_uri,
       },
       healthRecords: recordsRes.rows.map((r) => ({
         id: r.id,
@@ -142,6 +151,7 @@ export function registerDemoRoutes(
         epoch: k.epoch,
         memberId: k.member_id,
         isRecoverySlot: k.is_recovery_slot,
+        isKmsSlot: k.is_kms_slot,
         wrappedVaultBundle: k.wrapped_vault_bundle,
         createdAt: k.created_at.toISOString(),
       })),

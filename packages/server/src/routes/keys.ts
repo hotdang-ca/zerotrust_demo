@@ -4,7 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { AuditService } from '../audit/audit-service.js';
 import type { RequestAuthenticator } from '../auth/middleware.js';
 import { withTenantTransaction } from '../db/pool.js';
-import type { RoleCapability } from '../types.js';
+import type { KeyProviderKind, RoleCapability } from '../types.js';
 
 interface GrantVaultKeyBody {
   targetMemberId?: string;
@@ -156,32 +156,84 @@ export function registerKeyRoutes(
     }
 
     const vaultKey = await withTenantTransaction(appPool, auth.tenantId, async (client) => {
+      const { rows: tenantRows } = await client.query<{
+        current_vault_epoch: number;
+        rotation_required: boolean;
+        key_provider_kind: KeyProviderKind;
+        kms_endpoint: string | null;
+        kms_key_uri: string | null;
+      }>(
+        `SELECT current_vault_epoch, rotation_required, key_provider_kind, kms_endpoint, kms_key_uri
+         FROM tenants
+         WHERE id = $1
+         LIMIT 1`,
+        [auth.tenantId],
+      );
+      const tenant = tenantRows[0];
+      if (!tenant) {
+        return null;
+      }
+
+      if (tenant.key_provider_kind === 'tenant-kms') {
+        const { rows } = await client.query<{
+          epoch: number;
+          wrapped_vault_bundle: string;
+        }>(
+          `SELECT epoch, wrapped_vault_bundle
+           FROM tenant_vault_keys
+           WHERE is_kms_slot = true
+             AND is_recovery_slot = false
+             AND member_id IS NULL
+             AND epoch = $1
+           LIMIT 1`,
+          [tenant.current_vault_epoch],
+        );
+        const slot = rows[0];
+        if (!slot) {
+          return null;
+        }
+        return {
+          epoch: slot.epoch,
+          wrappedVaultBundle: slot.wrapped_vault_bundle,
+          rotationRequired: tenant.rotation_required,
+          keyProviderKind: tenant.key_provider_kind,
+          kmsEndpoint: tenant.kms_endpoint,
+          kmsKeyUri: tenant.kms_key_uri,
+        };
+      }
+
       const { rows } = await client.query<{
         epoch: number;
         wrapped_vault_bundle: string;
-        rotation_required: boolean;
       }>(
-        `SELECT tvk.epoch, tvk.wrapped_vault_bundle, t.rotation_required
-         FROM tenant_vault_keys tvk
-         JOIN tenants t ON t.id = tvk.tenant_id
-         WHERE tvk.member_id = $1
-           AND tvk.is_recovery_slot = false
-           AND tvk.epoch = t.current_vault_epoch
+        `SELECT epoch, wrapped_vault_bundle
+         FROM tenant_vault_keys
+         WHERE member_id = $1
+           AND is_recovery_slot = false
+           AND is_kms_slot = false
+           AND epoch = $2
          LIMIT 1`,
-        [auth.sub],
+        [auth.sub, tenant.current_vault_epoch],
       );
-      return rows[0] ?? null;
+      const slot = rows[0];
+      if (!slot) {
+        return null;
+      }
+      return {
+        epoch: slot.epoch,
+        wrappedVaultBundle: slot.wrapped_vault_bundle,
+        rotationRequired: tenant.rotation_required,
+        keyProviderKind: tenant.key_provider_kind,
+        kmsEndpoint: null,
+        kmsKeyUri: null,
+      };
     });
 
     if (!vaultKey) {
       return reply.code(404).send({ error: 'No wrapped Vault Key found for this RecordHolder' });
     }
 
-    return reply.send({
-      epoch: vaultKey.epoch,
-      wrappedVaultBundle: vaultKey.wrapped_vault_bundle,
-      rotationRequired: vaultKey.rotation_required,
-    });
+    return reply.send(vaultKey);
   });
 
   app.get('/keys/rotation-context', async (request, reply) => {
@@ -292,13 +344,22 @@ export function registerKeyRoutes(
         const { rows: tenantRows } = await client.query<{
           current_vault_epoch: number;
           shredded_at: Date | null;
-        }>(`SELECT current_vault_epoch, shredded_at FROM tenants WHERE id = $1 LIMIT 1`, [
-          auth.tenantId,
-        ]);
+          key_provider_kind: KeyProviderKind;
+        }>(
+          `SELECT current_vault_epoch, shredded_at, key_provider_kind FROM tenants WHERE id = $1 LIMIT 1`,
+          [auth.tenantId],
+        );
 
         const tenant = tenantRows[0];
         if (!tenant || tenant.shredded_at) {
           return { status: 409 as const, error: 'Tenant is shredded or unavailable' };
+        }
+        if (tenant.key_provider_kind === 'tenant-kms') {
+          return {
+            status: 409 as const,
+            error:
+              'Per-member Vault Key grants are not supported for tenant-kms Tenants; RecordHolders unwrap the shared KMS slot via KeyAccessService',
+          };
         }
         if (body.epoch !== tenant.current_vault_epoch) {
           return {
@@ -551,8 +612,9 @@ export function registerKeyRoutes(
         current_vault_epoch: number;
         rotation_required: boolean;
         shredded_at: Date | null;
+        key_provider_kind: KeyProviderKind;
       }>(
-        `SELECT current_vault_epoch, rotation_required, shredded_at
+        `SELECT current_vault_epoch, rotation_required, shredded_at, key_provider_kind
          FROM tenants
          WHERE id = $1
          LIMIT 1`,
@@ -561,6 +623,12 @@ export function registerKeyRoutes(
       const tenant = tenantRows[0];
       if (!tenant || tenant.shredded_at) {
         return { status: 409 as const, error: 'Tenant is shredded or unavailable' };
+      }
+      if (tenant.key_provider_kind === 'tenant-kms') {
+        return {
+          status: 409 as const,
+          error: 'Custodian recovery slots are not supported for tenant-kms Tenants',
+        };
       }
 
       const { rows: slotRows } = await client.query<{ wrapped_vault_bundle: string }>(
@@ -663,8 +731,9 @@ export function registerKeyRoutes(
         const { rows: tenantRows } = await client.query<{
           current_vault_epoch: number;
           shredded_at: Date | null;
+          key_provider_kind: KeyProviderKind;
         }>(
-          `SELECT current_vault_epoch, shredded_at
+          `SELECT current_vault_epoch, shredded_at, key_provider_kind
            FROM tenants
            WHERE id = $1
            FOR UPDATE`,
@@ -674,6 +743,12 @@ export function registerKeyRoutes(
         const tenant = tenantRows[0];
         if (!tenant || tenant.shredded_at) {
           return { status: 409 as const, error: 'Tenant is shredded or unavailable' };
+        }
+        if (tenant.key_provider_kind === 'tenant-kms') {
+          return {
+            status: 409 as const,
+            error: 'Custodian recovery is not supported for tenant-kms Tenants',
+          };
         }
 
         if (body.newEpoch !== tenant.current_vault_epoch + 1) {

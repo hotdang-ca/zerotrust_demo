@@ -1,5 +1,7 @@
 export type RoleCapability = 'RecordHolder' | 'TenantAdmin' | 'TenantManager';
 
+export type KeyProviderKind = 'client-asymmetric' | 'tenant-kms';
+
 export type RecoveryShare = string & { readonly __brand: 'RecoveryShare' };
 
 export interface PreparedMemberCredentials {
@@ -16,6 +18,9 @@ export interface TenantSummary {
   currentVaultEpoch: number;
   rotationRequired: boolean;
   shreddedAt: string | null;
+  keyProviderKind: KeyProviderKind;
+  kmsEndpoint: string | null;
+  kmsKeyUri: string | null;
 }
 
 export interface RoleSummary {
@@ -41,8 +46,17 @@ export interface TenantVaultBundle {
   blindIndexKeyBase64: string;
 }
 
+export interface OnboardTenantKmsConfig {
+  kmsEndpoint: string;
+  kmsKeyUri: string;
+  tenantIdpToken: string;
+}
+
 export interface OnboardTenantInput {
+  tenantId?: string;
   tenantName: string;
+  keyProviderKind?: KeyProviderKind;
+  kms?: OnboardTenantKmsConfig;
   admin: { email: string; password: string };
   recordHolder: { email: string; password: string };
 }
@@ -282,6 +296,7 @@ export interface VendorDbVaultKeyRow {
   epoch: number;
   memberId: string | null;
   isRecoverySlot: boolean;
+  isKmsSlot: boolean;
   wrappedVaultBundle: string;
   createdAt: string;
 }

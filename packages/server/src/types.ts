@@ -1,5 +1,7 @@
 export type RoleCapability = 'RecordHolder' | 'TenantAdmin' | 'TenantManager';
 
+export type KeyProviderKind = 'client-asymmetric' | 'tenant-kms';
+
 export interface MemberCredentialPayload {
   email: string;
   kdfSaltBase64: string;

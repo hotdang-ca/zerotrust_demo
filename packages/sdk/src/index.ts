@@ -1,4 +1,10 @@
-export { ApiError, ZeroTrustClient, prepareMemberCredentials } from './client.js';
+export {
+  ApiError,
+  ZeroTrustClient,
+  prepareMemberCredentials,
+  type TenantIdpTokenSource,
+  type ZeroTrustClientOptions,
+} from './client.js';
 export {
   ClientAsymmetricKeyProvider,
   type AsymmetricUnwrapCredentials,
@@ -45,8 +51,10 @@ export type {
   EncryptedHealthRecord,
   EncryptedHealthRecordVersion,
   HealthRecordPayload,
+  KeyProviderKind,
   MemberSummary,
   OnboardTenantInput,
+  OnboardTenantKmsConfig,
   OnboardTenantResult,
   PreparedMemberCredentials,
   RecoverVaultKeyInput,

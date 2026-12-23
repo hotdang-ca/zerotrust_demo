@@ -3,31 +3,61 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { hashAuthKey } from '../auth/password.js';
 import { withTenantTransaction } from '../db/pool.js';
-import type { MemberCredentialPayload } from '../types.js';
+import type { KeyProviderKind, MemberCredentialPayload } from '../types.js';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface OnboardTenantBody {
+  tenantId?: string;
   tenantName: string;
+  keyProviderKind?: KeyProviderKind;
+  kmsEndpoint?: string;
+  kmsKeyUri?: string;
+  kmsWrappedVaultBundle?: string;
   admin: MemberCredentialPayload;
   recordHolder: MemberCredentialPayload & {
-    wrappedVaultBundle: string;
+    wrappedVaultBundle?: string;
   };
-  recoveryWrappedVaultBundle: string;
+  recoveryWrappedVaultBundle?: string;
 }
 
 export function registerOnboardingRoutes(app: FastifyInstance, appPool: Pool): void {
   app.post<{ Body: OnboardTenantBody }>('/onboarding/tenant', async (request, reply) => {
     const body = request.body;
+    const keyProviderKind: KeyProviderKind = body?.keyProviderKind ?? 'client-asymmetric';
+
     if (
       !body?.tenantName ||
       !body.admin?.email ||
       !body.recordHolder?.email ||
-      !body.recordHolder.wrappedVaultBundle ||
-      !body.recoveryWrappedVaultBundle
+      (keyProviderKind !== 'client-asymmetric' && keyProviderKind !== 'tenant-kms')
     ) {
       return reply.code(400).send({ error: 'Invalid onboarding payload' });
     }
 
-    const tenantId = randomUUID();
+    if (body.tenantId !== undefined && !UUID_REGEX.test(body.tenantId)) {
+      return reply.code(400).send({ error: 'tenantId must be a valid UUID' });
+    }
+
+    if (keyProviderKind === 'tenant-kms') {
+      if (
+        !body.kmsEndpoint?.trim() ||
+        !body.kmsKeyUri?.trim() ||
+        !body.kmsWrappedVaultBundle ||
+        body.recoveryWrappedVaultBundle
+      ) {
+        return reply.code(400).send({
+          error:
+            'tenant-kms onboarding requires kmsEndpoint, kmsKeyUri, and kmsWrappedVaultBundle without Custodian recoveryWrappedVaultBundle',
+        });
+      }
+    } else if (!body.recordHolder.wrappedVaultBundle || !body.recoveryWrappedVaultBundle) {
+      return reply.code(400).send({ error: 'Invalid onboarding payload' });
+    }
+
+    const tenantId = body.tenantId ?? randomUUID();
+    const kmsEndpoint = keyProviderKind === 'tenant-kms' ? body.kmsEndpoint!.trim() : null;
+    const kmsKeyUri = keyProviderKind === 'tenant-kms' ? body.kmsKeyUri!.trim() : null;
     const recordHolderRoleId = randomUUID();
     const tenantAdminRoleId = randomUUID();
     const tenantManagerRoleId = randomUUID();
@@ -41,9 +71,12 @@ export function registerOnboardingRoutes(app: FastifyInstance, appPool: Pool): v
 
     const result = await withTenantTransaction(appPool, tenantId, async (client) => {
       await client.query(
-        `INSERT INTO tenants (id, name, current_vault_epoch, rotation_required)
-         VALUES ($1, $2, 1, false)`,
-        [tenantId, body.tenantName],
+        `INSERT INTO tenants (
+           id, name, current_vault_epoch, rotation_required,
+           key_provider_kind, kms_endpoint, kms_key_uri
+         )
+         VALUES ($1, $2, 1, false, $3, $4, $5)`,
+        [tenantId, body.tenantName, keyProviderKind, kmsEndpoint, kmsKeyUri],
       );
 
       await client.query(
@@ -84,22 +117,32 @@ export function registerOnboardingRoutes(app: FastifyInstance, appPool: Pool): v
         ],
       );
 
-      await client.query(
-        `INSERT INTO tenant_vault_keys (
-           id, tenant_id, epoch, member_id, is_recovery_slot, wrapped_vault_bundle
-         )
-         VALUES
-           ($1, $2, 1, $3, false, $4),
-           ($5, $2, 1, NULL, true, $6)`,
-        [
-          randomUUID(),
-          tenantId,
-          recordHolderMemberId,
-          body.recordHolder.wrappedVaultBundle,
-          randomUUID(),
-          body.recoveryWrappedVaultBundle,
-        ],
-      );
+      if (keyProviderKind === 'tenant-kms') {
+        await client.query(
+          `INSERT INTO tenant_vault_keys (
+             id, tenant_id, epoch, member_id, is_recovery_slot, is_kms_slot, wrapped_vault_bundle
+           )
+           VALUES ($1, $2, 1, NULL, false, true, $3)`,
+          [randomUUID(), tenantId, body.kmsWrappedVaultBundle!],
+        );
+      } else {
+        await client.query(
+          `INSERT INTO tenant_vault_keys (
+             id, tenant_id, epoch, member_id, is_recovery_slot, is_kms_slot, wrapped_vault_bundle
+           )
+           VALUES
+             ($1, $2, 1, $3, false, false, $4),
+             ($5, $2, 1, NULL, true, false, $6)`,
+          [
+            randomUUID(),
+            tenantId,
+            recordHolderMemberId,
+            body.recordHolder.wrappedVaultBundle!,
+            randomUUID(),
+            body.recoveryWrappedVaultBundle!,
+          ],
+        );
+      }
 
       return {
         tenant: {
@@ -108,6 +151,9 @@ export function registerOnboardingRoutes(app: FastifyInstance, appPool: Pool): v
           currentVaultEpoch: 1,
           rotationRequired: false,
           shreddedAt: null,
+          keyProviderKind,
+          kmsEndpoint,
+          kmsKeyUri,
         },
         roles: [
           {

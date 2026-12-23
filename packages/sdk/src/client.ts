@@ -14,6 +14,7 @@ import {
 } from './crypto/envelope.js';
 import { deriveSplitKeys } from './crypto/kdf.js';
 import { ClientAsymmetricKeyProvider, type KeyWrappingProvider } from './crypto/key-provider.js';
+import { TenantKmsKeyProvider } from './crypto/kms-key-provider.js';
 import { combineShares, splitSecret } from './crypto/shamir.js';
 import {
   generateVaultBundle,
@@ -32,6 +33,7 @@ import type {
   EmployeeSummary,
   EncryptedHealthRecord,
   HealthRecordPayload,
+  KeyProviderKind,
   MemberSummary,
   OnboardTenantInput,
   OnboardTenantResult,
@@ -105,28 +107,102 @@ export async function prepareMemberCredentials(
   };
 }
 
+export type TenantIdpTokenSource = string | (() => string | Promise<string>);
+
+export interface ZeroTrustClientOptions {
+  keyProvider?: KeyWrappingProvider;
+  kmsKeyProvider?: TenantKmsKeyProvider;
+  tenantIdpToken?: TenantIdpTokenSource;
+}
+
+function isKeyWrappingProvider(
+  value: KeyWrappingProvider | ZeroTrustClientOptions,
+): value is KeyWrappingProvider {
+  return 'wrapVaultKey' in value && typeof value.wrapVaultKey === 'function';
+}
+
 export class ZeroTrustClient {
   private readonly keyProvider: KeyWrappingProvider;
+  private readonly kmsKeyProvider: TenantKmsKeyProvider;
+  private readonly tenantIdpToken?: TenantIdpTokenSource;
 
   constructor(
     public readonly baseUrl: string,
     public readonly session: AuthenticatedSession,
-    keyProvider: KeyWrappingProvider = new ClientAsymmetricKeyProvider(),
+    keyProviderOrOptions:
+      KeyWrappingProvider | ZeroTrustClientOptions = new ClientAsymmetricKeyProvider(),
   ) {
-    this.keyProvider = keyProvider;
+    if (isKeyWrappingProvider(keyProviderOrOptions)) {
+      this.keyProvider = keyProviderOrOptions;
+      this.kmsKeyProvider = new TenantKmsKeyProvider();
+    } else {
+      this.keyProvider = keyProviderOrOptions.keyProvider ?? new ClientAsymmetricKeyProvider();
+      this.kmsKeyProvider = keyProviderOrOptions.kmsKeyProvider ?? new TenantKmsKeyProvider();
+      this.tenantIdpToken = keyProviderOrOptions.tenantIdpToken;
+    }
   }
 
   static async onboardTenant(
     baseUrl: string,
     input: OnboardTenantInput,
     keyProvider: KeyWrappingProvider = new ClientAsymmetricKeyProvider(),
+    kmsKeyProvider: TenantKmsKeyProvider = new TenantKmsKeyProvider(),
   ): Promise<OnboardTenantResult> {
     const [adminCreds, recordHolderCreds] = await Promise.all([
       prepareMemberCredentials(input.admin.password),
       prepareMemberCredentials(input.recordHolder.password),
     ]);
 
+    const keyProviderKind = input.keyProviderKind ?? 'client-asymmetric';
     const vaultBundle = generateVaultBundle(1);
+
+    if (keyProviderKind === 'tenant-kms') {
+      if (!input.kms?.kmsEndpoint || !input.kms.kmsKeyUri || !input.kms.tenantIdpToken) {
+        throw new Error(
+          'tenant-kms onboarding requires kms.kmsEndpoint, kms.kmsKeyUri, and kms.tenantIdpToken',
+        );
+      }
+
+      const tenantId = input.tenantId ?? globalThis.crypto.randomUUID();
+      const kmsWrappedVaultBundle = await kmsKeyProvider.wrapVaultKey(vaultBundle, {
+        kmsEndpoint: input.kms.kmsEndpoint,
+        keyUri: input.kms.kmsKeyUri,
+        tenantId,
+        tenantIdpToken: input.kms.tenantIdpToken,
+      });
+
+      const response = await requestJson<{
+        tenant: TenantSummary;
+        roles: RoleSummary[];
+        admin: MemberSummary;
+        recordHolder: MemberSummary;
+      }>(baseUrl, '/onboarding/tenant', {
+        method: 'POST',
+        body: JSON.stringify({
+          tenantId,
+          tenantName: input.tenantName,
+          keyProviderKind: 'tenant-kms',
+          kmsEndpoint: input.kms.kmsEndpoint,
+          kmsKeyUri: input.kms.kmsKeyUri,
+          kmsWrappedVaultBundle,
+          admin: {
+            email: input.admin.email,
+            ...adminCreds,
+          },
+          recordHolder: {
+            email: input.recordHolder.email,
+            ...recordHolderCreds,
+          },
+        }),
+      });
+
+      return {
+        ...response,
+        recoveryShares: [],
+        vaultBundle,
+      };
+    }
+
     const wrappedForRecordHolder = await keyProvider.wrapVaultKey(vaultBundle, {
       publicKeyBase64: recordHolderCreds.publicKeyBase64,
     });
@@ -144,7 +220,9 @@ export class ZeroTrustClient {
     }>(baseUrl, '/onboarding/tenant', {
       method: 'POST',
       body: JSON.stringify({
+        ...(input.tenantId ? { tenantId: input.tenantId } : {}),
         tenantName: input.tenantName,
+        keyProviderKind: 'client-asymmetric',
         admin: {
           email: input.admin.email,
           ...adminCreds,
@@ -169,7 +247,8 @@ export class ZeroTrustClient {
     baseUrl: string,
     email: string,
     password: string,
-    keyProvider: KeyWrappingProvider = new ClientAsymmetricKeyProvider(),
+    keyProviderOrOptions:
+      KeyWrappingProvider | ZeroTrustClientOptions = new ClientAsymmetricKeyProvider(),
   ): Promise<ZeroTrustClient> {
     const { kdfSaltBase64 } = await requestJson<{ kdfSaltBase64: string }>(baseUrl, '/auth/salt', {
       method: 'POST',
@@ -204,7 +283,7 @@ export class ZeroTrustClient {
         member: loginResp.member,
         privateKey,
       },
-      keyProvider,
+      keyProviderOrOptions,
     );
   }
 
@@ -214,14 +293,40 @@ export class ZeroTrustClient {
     };
   }
 
+  private async resolveTenantIdpToken(): Promise<string> {
+    if (!this.tenantIdpToken) {
+      throw new Error(
+        'A Tenant IdP token is required to unwrap Vault Keys for a tenant-kms Tenant',
+      );
+    }
+    return typeof this.tenantIdpToken === 'function'
+      ? await this.tenantIdpToken()
+      : this.tenantIdpToken;
+  }
+
   async fetchAndUnwrapVaultBundle(): Promise<TenantVaultBundle> {
     const resp = await requestJson<{
       epoch: number;
       wrappedVaultBundle: string;
+      keyProviderKind?: KeyProviderKind;
+      kmsEndpoint?: string | null;
+      kmsKeyUri?: string | null;
     }>(this.baseUrl, '/keys/vault', {
       method: 'GET',
       headers: this.authHeaders(),
     });
+
+    if (resp.keyProviderKind === 'tenant-kms') {
+      if (!resp.kmsEndpoint) {
+        throw new Error('Server returned tenant-kms vault slot without kmsEndpoint');
+      }
+      const tenantIdpToken = await this.resolveTenantIdpToken();
+      return this.kmsKeyProvider.unwrapVaultKey(resp.wrappedVaultBundle, {
+        kmsEndpoint: resp.kmsEndpoint,
+        tenantId: this.session.member.tenantId,
+        tenantIdpToken,
+      });
+    }
 
     return this.keyProvider.unwrapVaultKey(resp.wrappedVaultBundle, {
       privateKey: this.session.privateKey,
