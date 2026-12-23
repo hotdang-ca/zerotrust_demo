@@ -426,23 +426,55 @@ export class ZeroTrustClient {
     }
 
     const nextBundle = rotateVaultBundle(currentBundle);
-
-    const memberWrappedVaultBundles = await Promise.all(
-      context.activeRecordHolders.map(async (recipient) => ({
-        memberId: recipient.memberId,
-        wrappedVaultBundle: await this.keyProvider.wrapVaultKey(nextBundle, {
-          publicKeyBase64: recipient.publicKey,
-        }),
-      })),
-    );
-
-    const { recoveryWrappedVaultBundle, recoveryShares } =
-      await this.createRecoverySlot(nextBundle);
     const rewrappedRecords = await this.rewrapRecordDeks(
       context.recordsToRewrap,
       currentBundle,
       nextBundle,
     );
+
+    let payload: Record<string, unknown>;
+    let recoveryShares: RecoveryShare[];
+
+    if (context.keyProviderKind === 'tenant-kms') {
+      if (!context.kmsEndpoint || !context.kmsKeyUri) {
+        throw new Error(
+          'Server returned tenant-kms rotation context without kmsEndpoint or kmsKeyUri',
+        );
+      }
+
+      const tenantIdpToken = await this.resolveTenantIdpToken();
+      const kmsWrappedVaultBundle = await this.kmsKeyProvider.wrapVaultKey(nextBundle, {
+        kmsEndpoint: context.kmsEndpoint,
+        keyUri: context.kmsKeyUri,
+        tenantId: this.session.member.tenantId,
+        tenantIdpToken,
+      });
+
+      payload = {
+        newEpoch: nextBundle.epoch,
+        kmsWrappedVaultBundle,
+        rewrappedRecords,
+      };
+      recoveryShares = [];
+    } else {
+      const memberWrappedVaultBundles = await Promise.all(
+        context.activeRecordHolders.map(async (recipient) => ({
+          memberId: recipient.memberId,
+          wrappedVaultBundle: await this.keyProvider.wrapVaultKey(nextBundle, {
+            publicKeyBase64: recipient.publicKey,
+          }),
+        })),
+      );
+
+      const recoverySlot = await this.createRecoverySlot(nextBundle);
+      payload = {
+        newEpoch: nextBundle.epoch,
+        memberWrappedVaultBundles,
+        recoveryWrappedVaultBundle: recoverySlot.recoveryWrappedVaultBundle,
+        rewrappedRecords,
+      };
+      recoveryShares = recoverySlot.recoveryShares;
+    }
 
     const result = await requestJson<{
       epoch: number;
@@ -452,12 +484,7 @@ export class ZeroTrustClient {
     }>(this.baseUrl, '/keys/rotate', {
       method: 'POST',
       headers: this.authHeaders(),
-      body: JSON.stringify({
-        newEpoch: nextBundle.epoch,
-        memberWrappedVaultBundles,
-        recoveryWrappedVaultBundle,
-        rewrappedRecords,
-      }),
+      body: JSON.stringify(payload),
     });
 
     return {

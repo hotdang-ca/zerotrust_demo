@@ -102,6 +102,9 @@ export interface RotationRecordEntry {
 export interface VaultRotationContext {
   currentEpoch: number;
   rotationRequired: boolean;
+  keyProviderKind?: KeyProviderKind;
+  kmsEndpoint?: string | null;
+  kmsKeyUri?: string | null;
   activeRecordHolders: RotationRecipient[];
   recordsToRewrap: RotationRecordEntry[];
 }

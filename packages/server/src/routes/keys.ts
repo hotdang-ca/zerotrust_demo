@@ -19,11 +19,23 @@ interface RotateVaultKeyBody {
     wrappedVaultBundle?: string;
   }>;
   recoveryWrappedVaultBundle?: string;
+  kmsWrappedVaultBundle?: string;
   rewrappedRecords?: Array<{
     healthRecordId?: string;
     wrappedDek?: string;
   }>;
 }
+
+type VaultEpochSlots =
+  | {
+      kind: 'client-asymmetric';
+      memberBundles: Map<string, string>;
+      recoveryWrappedVaultBundle: string;
+    }
+  | {
+      kind: 'tenant-kms';
+      kmsWrappedVaultBundle: string;
+    };
 
 interface RecoverVaultKeyBody {
   newEpoch?: number;
@@ -54,8 +66,7 @@ async function applyVaultEpochTransition(
   params: {
     tenantId: string;
     newEpoch: number;
-    memberBundles: Map<string, string>;
-    recoveryWrappedVaultBundle: string;
+    slots: VaultEpochSlots;
     rewrappedMap: Map<string, string>;
   },
 ): Promise<{ status: 200 } | { status: 409; error: string }> {
@@ -80,23 +91,33 @@ async function applyVaultEpochTransition(
 
   await client.query(`DELETE FROM tenant_vault_keys WHERE epoch < $1`, [params.newEpoch]);
 
-  for (const [memberId, wrappedVaultBundle] of params.memberBundles) {
+  if (params.slots.kind === 'tenant-kms') {
     await client.query(
       `INSERT INTO tenant_vault_keys (
-         id, tenant_id, epoch, member_id, is_recovery_slot, wrapped_vault_bundle
+         id, tenant_id, epoch, member_id, is_recovery_slot, is_kms_slot, wrapped_vault_bundle
        )
-       VALUES ($1, $2, $3, $4, false, $5)`,
-      [randomUUID(), params.tenantId, params.newEpoch, memberId, wrappedVaultBundle],
+       VALUES ($1, $2, $3, NULL, false, true, $4)`,
+      [randomUUID(), params.tenantId, params.newEpoch, params.slots.kmsWrappedVaultBundle],
+    );
+  } else {
+    for (const [memberId, wrappedVaultBundle] of params.slots.memberBundles) {
+      await client.query(
+        `INSERT INTO tenant_vault_keys (
+           id, tenant_id, epoch, member_id, is_recovery_slot, is_kms_slot, wrapped_vault_bundle
+         )
+         VALUES ($1, $2, $3, $4, false, false, $5)`,
+        [randomUUID(), params.tenantId, params.newEpoch, memberId, wrappedVaultBundle],
+      );
+    }
+
+    await client.query(
+      `INSERT INTO tenant_vault_keys (
+         id, tenant_id, epoch, member_id, is_recovery_slot, is_kms_slot, wrapped_vault_bundle
+       )
+       VALUES ($1, $2, $3, NULL, true, false, $4)`,
+      [randomUUID(), params.tenantId, params.newEpoch, params.slots.recoveryWrappedVaultBundle],
     );
   }
-
-  await client.query(
-    `INSERT INTO tenant_vault_keys (
-       id, tenant_id, epoch, member_id, is_recovery_slot, wrapped_vault_bundle
-     )
-     VALUES ($1, $2, $3, NULL, true, $4)`,
-    [randomUUID(), params.tenantId, params.newEpoch, params.recoveryWrappedVaultBundle],
-  );
 
   for (const [healthRecordId, wrappedDek] of params.rewrappedMap) {
     await client.query(
@@ -252,8 +273,12 @@ export function registerKeyRoutes(
         current_vault_epoch: number;
         rotation_required: boolean;
         shredded_at: Date | null;
+        key_provider_kind: KeyProviderKind;
+        kms_endpoint: string | null;
+        kms_key_uri: string | null;
       }>(
-        `SELECT current_vault_epoch, rotation_required, shredded_at
+        `SELECT current_vault_epoch, rotation_required, shredded_at,
+                key_provider_kind, kms_endpoint, kms_key_uri
          FROM tenants
          WHERE id = $1
          LIMIT 1`,
@@ -264,22 +289,32 @@ export function registerKeyRoutes(
         return null;
       }
 
-      const { rows: holderRows } = await client.query<{
-        id: string;
-        email: string;
-        public_key: string;
-      }>(
-        `SELECT m.id, m.email, m.public_key
-         FROM members m
-         JOIN roles r ON r.id = m.role_id
-         JOIN tenant_vault_keys tvk ON tvk.member_id = m.id
-         WHERE m.active = true
-           AND r.capability = 'RecordHolder'
-           AND tvk.epoch = $1
-           AND tvk.is_recovery_slot = false
-         ORDER BY m.email ASC`,
-        [tenant.current_vault_epoch],
-      );
+      const activeRecordHolders =
+        tenant.key_provider_kind === 'tenant-kms'
+          ? []
+          : (
+              await client.query<{
+                id: string;
+                email: string;
+                public_key: string;
+              }>(
+                `SELECT m.id, m.email, m.public_key
+                 FROM members m
+                 JOIN roles r ON r.id = m.role_id
+                 JOIN tenant_vault_keys tvk ON tvk.member_id = m.id
+                 WHERE m.active = true
+                   AND r.capability = 'RecordHolder'
+                   AND tvk.epoch = $1
+                   AND tvk.is_recovery_slot = false
+                   AND tvk.is_kms_slot = false
+                 ORDER BY m.email ASC`,
+                [tenant.current_vault_epoch],
+              )
+            ).rows.map((h) => ({
+              memberId: h.id,
+              email: h.email,
+              publicKey: h.public_key,
+            }));
 
       const { rows: recordRows } = await client.query<{
         id: string;
@@ -296,11 +331,10 @@ export function registerKeyRoutes(
       return {
         currentEpoch: tenant.current_vault_epoch,
         rotationRequired: tenant.rotation_required,
-        activeRecordHolders: holderRows.map((h) => ({
-          memberId: h.id,
-          email: h.email,
-          publicKey: h.public_key,
-        })),
+        keyProviderKind: tenant.key_provider_kind,
+        kmsEndpoint: tenant.key_provider_kind === 'tenant-kms' ? tenant.kms_endpoint : null,
+        kmsKeyUri: tenant.key_provider_kind === 'tenant-kms' ? tenant.kms_key_uri : null,
+        activeRecordHolders,
         recordsToRewrap: recordRows.map((r) => ({
           id: r.id,
           wrappedDek: r.wrapped_dek,
@@ -471,21 +505,9 @@ export function registerKeyRoutes(
       typeof body?.newEpoch !== 'number' ||
       !Number.isInteger(body.newEpoch) ||
       body.newEpoch < 2 ||
-      !Array.isArray(body.memberWrappedVaultBundles) ||
-      !body.recoveryWrappedVaultBundle ||
       !Array.isArray(body.rewrappedRecords)
     ) {
       return reply.code(400).send({ error: 'Invalid Vault Key rotation payload' });
-    }
-
-    const memberBundles = new Map<string, string>();
-    for (const item of body.memberWrappedVaultBundles) {
-      if (!item?.memberId || !item.wrappedVaultBundle || memberBundles.has(item.memberId)) {
-        return reply
-          .code(400)
-          .send({ error: 'memberWrappedVaultBundles must contain unique valid entries' });
-      }
-      memberBundles.set(item.memberId, item.wrappedVaultBundle);
     }
 
     const rewrappedMap = parseRewrappedRecords(body.rewrappedRecords);
@@ -499,8 +521,9 @@ export function registerKeyRoutes(
         const { rows: tenantRows } = await client.query<{
           current_vault_epoch: number;
           shredded_at: Date | null;
+          key_provider_kind: KeyProviderKind;
         }>(
-          `SELECT current_vault_epoch, shredded_at
+          `SELECT current_vault_epoch, shredded_at, key_provider_kind
            FROM tenants
            WHERE id = $1
            FOR UPDATE`,
@@ -519,49 +542,106 @@ export function registerKeyRoutes(
           };
         }
 
-        if (!(await callerHoldsActiveVaultKey(client, auth.sub, tenant.current_vault_epoch))) {
-          await recordAudit({
-            actorMemberId: auth.sub,
-            actorRoleCapability: auth.roleCapability,
-            action: 'DENIED',
-            targetType: 'TenantVaultKey',
-            targetId: auth.tenantId,
-            outcome: 'DENIED',
-          });
-          return {
-            status: 403 as const,
-            error: 'Caller must be an active RecordHolder holding the active Vault Key',
-          };
-        }
+        let slots: VaultEpochSlots;
+        let recipientCount: number;
 
-        const { rows: activeHolders } = await client.query<{ id: string }>(
-          `SELECT m.id
-           FROM members m
-           JOIN roles r ON r.id = m.role_id
-           JOIN tenant_vault_keys tvk ON tvk.member_id = m.id
-           WHERE m.active = true
-             AND r.capability = 'RecordHolder'
-             AND tvk.epoch = $1
-             AND tvk.is_recovery_slot = false`,
-          [tenant.current_vault_epoch],
-        );
+        if (tenant.key_provider_kind === 'tenant-kms') {
+          if (typeof body.kmsWrappedVaultBundle !== 'string' || !body.kmsWrappedVaultBundle) {
+            return {
+              status: 400 as const,
+              error: 'kmsWrappedVaultBundle is required for tenant-kms Vault Key rotation',
+            };
+          }
 
-        const expectedHolderIds = new Set(activeHolders.map((h) => h.id));
-        if (
-          memberBundles.size !== expectedHolderIds.size ||
-          [...expectedHolderIds].some((id) => !memberBundles.has(id))
-        ) {
-          return {
-            status: 409 as const,
-            error: 'Wrapped Vault Bundles must match the exact set of active RecordHolders',
+          const { rows: activeKmsSlot } = await client.query<{ id: string }>(
+            `SELECT id
+             FROM tenant_vault_keys
+             WHERE epoch = $1
+               AND is_kms_slot = true
+               AND is_recovery_slot = false
+               AND member_id IS NULL
+             LIMIT 1`,
+            [tenant.current_vault_epoch],
+          );
+          if (activeKmsSlot.length === 0) {
+            return {
+              status: 409 as const,
+              error: 'Active KMS Vault Key slot not found for current epoch',
+            };
+          }
+
+          slots = {
+            kind: 'tenant-kms',
+            kmsWrappedVaultBundle: body.kmsWrappedVaultBundle,
           };
+          recipientCount = 1;
+        } else {
+          if (!Array.isArray(body.memberWrappedVaultBundles) || !body.recoveryWrappedVaultBundle) {
+            return { status: 400 as const, error: 'Invalid Vault Key rotation payload' };
+          }
+
+          const memberBundles = new Map<string, string>();
+          for (const item of body.memberWrappedVaultBundles) {
+            if (!item?.memberId || !item.wrappedVaultBundle || memberBundles.has(item.memberId)) {
+              return {
+                status: 400 as const,
+                error: 'memberWrappedVaultBundles must contain unique valid entries',
+              };
+            }
+            memberBundles.set(item.memberId, item.wrappedVaultBundle);
+          }
+
+          if (!(await callerHoldsActiveVaultKey(client, auth.sub, tenant.current_vault_epoch))) {
+            await recordAudit({
+              actorMemberId: auth.sub,
+              actorRoleCapability: auth.roleCapability,
+              action: 'DENIED',
+              targetType: 'TenantVaultKey',
+              targetId: auth.tenantId,
+              outcome: 'DENIED',
+            });
+            return {
+              status: 403 as const,
+              error: 'Caller must be an active RecordHolder holding the active Vault Key',
+            };
+          }
+
+          const { rows: activeHolders } = await client.query<{ id: string }>(
+            `SELECT m.id
+             FROM members m
+             JOIN roles r ON r.id = m.role_id
+             JOIN tenant_vault_keys tvk ON tvk.member_id = m.id
+             WHERE m.active = true
+               AND r.capability = 'RecordHolder'
+               AND tvk.epoch = $1
+               AND tvk.is_recovery_slot = false
+               AND tvk.is_kms_slot = false`,
+            [tenant.current_vault_epoch],
+          );
+
+          const expectedHolderIds = new Set(activeHolders.map((h) => h.id));
+          if (
+            memberBundles.size !== expectedHolderIds.size ||
+            [...expectedHolderIds].some((id) => !memberBundles.has(id))
+          ) {
+            return {
+              status: 409 as const,
+              error: 'Wrapped Vault Bundles must match the exact set of active RecordHolders',
+            };
+          }
+
+          slots = {
+            kind: 'client-asymmetric',
+            memberBundles,
+            recoveryWrappedVaultBundle: body.recoveryWrappedVaultBundle,
+          };
+          recipientCount = memberBundles.size;
         }
 
         const transition = await applyVaultEpochTransition(client, {
           tenantId: auth.tenantId,
           newEpoch: body.newEpoch!,
-          memberBundles,
-          recoveryWrappedVaultBundle: body.recoveryWrappedVaultBundle!,
+          slots,
           rewrappedMap,
         });
         if (transition.status !== 200) {
@@ -583,7 +663,7 @@ export function registerKeyRoutes(
             epoch: body.newEpoch,
             rotationRequired: false,
             rewrappedRecordCount: rewrappedMap.size,
-            recipientCount: memberBundles.size,
+            recipientCount,
           },
         };
       },
@@ -785,8 +865,11 @@ export function registerKeyRoutes(
         const transition = await applyVaultEpochTransition(client, {
           tenantId: auth.tenantId,
           newEpoch: body.newEpoch!,
-          memberBundles: new Map([[target.id, body.targetWrappedVaultBundle!]]),
-          recoveryWrappedVaultBundle: body.recoveryWrappedVaultBundle!,
+          slots: {
+            kind: 'client-asymmetric',
+            memberBundles: new Map([[target.id, body.targetWrappedVaultBundle!]]),
+            recoveryWrappedVaultBundle: body.recoveryWrappedVaultBundle!,
+          },
           rewrappedMap,
         });
         if (transition.status !== 200) {
