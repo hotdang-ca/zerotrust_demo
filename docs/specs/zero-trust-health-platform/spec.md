@@ -1,6 +1,6 @@
 # Zero-Trust Multi-Tenant Employee Health Platform Prototype
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
