@@ -31,7 +31,7 @@ export class TenantKmsKeyProvider implements KeyWrappingProvider<
   private readonly fetchFn: typeof fetch;
 
   constructor(options?: { fetchFn?: typeof fetch }) {
-    this.fetchFn = options?.fetchFn ?? globalThis.fetch;
+    this.fetchFn = options?.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   private async postJson<T extends { error?: string; code?: string }>(

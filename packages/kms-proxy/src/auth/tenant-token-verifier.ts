@@ -192,7 +192,7 @@ export class EntraIdJwksVerifier implements TenantTokenVerifier {
     this.jwksUri = options.jwksUri;
     this.tenantIdMap = options.tenantIdMap ?? {};
     this.groupRoleMap = options.groupRoleMap ?? {};
-    this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.fetchFn = options.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
     this.cacheTtlMs = options.cacheTtlMs ?? 5 * 60 * 1000;
   }
 
