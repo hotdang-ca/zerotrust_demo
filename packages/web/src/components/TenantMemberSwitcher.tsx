@@ -1,11 +1,12 @@
 import { useState, type FormEvent } from 'react';
-import type { MemberSummary, ZeroTrustClient } from '@zerotrust/sdk';
+import type { KeyProviderKind, MemberSummary, ZeroTrustClient } from '@zerotrust/sdk';
 import type { DemoSeedManifest, SeededTenantManifest } from '../types.js';
 
 interface TenantMemberSwitcherProps {
   manifest: DemoSeedManifest | null;
   activeClient: ZeroTrustClient | null;
   activeTenantSeed: SeededTenantManifest | null;
+  activeKeyProviderKind: KeyProviderKind;
   activeRoleDisplayName: string;
   currentEpoch: number | null;
   rotationRequired: boolean;
@@ -17,6 +18,7 @@ export function TenantMemberSwitcher({
   manifest,
   activeClient,
   activeTenantSeed,
+  activeKeyProviderKind,
   activeRoleDisplayName,
   currentEpoch,
   rotationRequired,
@@ -50,6 +52,11 @@ export function TenantMemberSwitcher({
           {activeMember ? (
             <div className="row" style={{ marginTop: '0.35rem' }}>
               <span className="badge">{activeTenantSeed?.name ?? activeMember.tenantId}</span>
+              <span className={`badge ${activeKeyProviderKind === 'tenant-kms' ? 'ok' : ''}`}>
+                {activeKeyProviderKind === 'tenant-kms'
+                  ? 'HYOK: KeyAccessService'
+                  : 'Client Asymmetric + Shamir'}
+              </span>
               <strong>{activeMember.email}</strong>
               <span className="badge ok">
                 {activeRoleDisplayName} ({activeMember.roleCapability})
@@ -75,7 +82,7 @@ export function TenantMemberSwitcher({
             >
               {manifest.tenants.map((t) => (
                 <option key={t.id} value={t.id}>
-                  {t.name}
+                  {t.name} ({t.keyProviderKind === 'tenant-kms' ? 'HYOK' : 'Asymmetric'})
                 </option>
               ))}
             </select>

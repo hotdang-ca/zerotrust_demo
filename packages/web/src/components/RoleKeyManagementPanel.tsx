@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type {
+  KeyProviderKind,
   MemberSummary,
   RecoveryShare,
   RoleCapability,
@@ -8,9 +9,15 @@ import type {
   ZeroTrustClient,
 } from '@zerotrust/sdk';
 import { formatError } from '../formatError.js';
+import { fetchKmsKeyStatus, mintDemoTenantIdpToken, toggleKmsKillSwitch } from '../hyokDemoAuth.js';
+import type { KmsKeyStatusView } from '../types.js';
 
 interface RoleKeyManagementPanelProps {
   client: ZeroTrustClient;
+  keyProviderKind: KeyProviderKind;
+  kmsBaseUrl: string;
+  kmsKeyUri: string | null;
+  demoTenantIdpSecret: string;
   knownShares: RecoveryShare[];
   onSharesUpdated: (shares: RecoveryShare[]) => void;
   refreshNonce: number;
@@ -20,15 +27,22 @@ interface RoleKeyManagementPanelProps {
 
 export function RoleKeyManagementPanel({
   client,
+  keyProviderKind,
+  kmsBaseUrl,
+  kmsKeyUri,
+  demoTenantIdpSecret,
   knownShares,
   onSharesUpdated,
   refreshNonce,
   onMutated,
   onStatus,
 }: RoleKeyManagementPanelProps) {
+  const isHyok = keyProviderKind === 'tenant-kms';
   const [roles, setRoles] = useState<RoleSummary[]>([]);
   const [members, setMembers] = useState<MemberSummary[]>([]);
   const [rotationContext, setRotationContext] = useState<VaultRotationContext | null>(null);
+  const [kmsStatus, setKmsStatus] = useState<KmsKeyStatusView | null>(null);
+  const [kmsStatusError, setKmsStatusError] = useState<string | null>(null);
   const [roleDrafts, setRoleDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
@@ -72,6 +86,13 @@ export function RoleKeyManagementPanel({
       } else {
         setRotationContext(null);
       }
+
+      if (isHyok && kmsKeyUri) {
+        await refreshKmsStatus();
+      } else {
+        setKmsStatus(null);
+        setKmsStatusError(null);
+      }
     } catch (err) {
       onStatus(formatError(err), 'error');
     } finally {
@@ -79,9 +100,69 @@ export function RoleKeyManagementPanel({
     }
   }
 
+  async function mintSecurityAdminToken(): Promise<string> {
+    return mintDemoTenantIdpToken(
+      {
+        sub: client.session.member.id,
+        tenantId: client.session.member.tenantId,
+        email: client.session.member.email,
+        roleCapability: 'TenantAdmin',
+        securityAdmin: true,
+      },
+      demoTenantIdpSecret,
+    );
+  }
+
+  async function refreshKmsStatus() {
+    if (!kmsKeyUri) return;
+    try {
+      const adminToken = await mintSecurityAdminToken();
+      const status = await fetchKmsKeyStatus(
+        kmsBaseUrl,
+        kmsKeyUri,
+        client.session.member.tenantId,
+        adminToken,
+      );
+      setKmsStatus(status);
+      setKmsStatusError(null);
+    } catch (err) {
+      setKmsStatus(null);
+      setKmsStatusError(formatError(err));
+    }
+  }
+
+  async function handleToggleKillSwitch() {
+    if (!kmsKeyUri) return;
+    const nextEnabled = !(kmsStatus?.enabled ?? true);
+    setBusy(true);
+    try {
+      const adminToken = await mintSecurityAdminToken();
+      const updated = await toggleKmsKillSwitch(
+        kmsBaseUrl,
+        kmsKeyUri,
+        client.session.member.tenantId,
+        nextEnabled,
+        adminToken,
+      );
+      setKmsStatus(updated);
+      setKmsStatusError(null);
+      onStatus(
+        updated.enabled
+          ? `TenantMasterKey re-enabled (${updated.backendKind}). HealthRecord decryption is restored.`
+          : `TenantMasterKey disabled (${updated.backendKind}). All HealthRecord decryption is now blocked.`,
+        'success',
+      );
+      onMutated();
+    } catch (err) {
+      onStatus(`Kill-switch toggle failed: ${formatError(err)}`, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   useEffect(() => {
     void loadAll();
-  }, [client, refreshNonce]);
+  }, [client, refreshNonce, isHyok, kmsKeyUri]);
 
   async function handleRenameRole(roleId: string) {
     const displayName = roleDrafts[roleId]?.trim();
@@ -178,7 +259,9 @@ export function RoleKeyManagementPanel({
       const res = await client.rotateVaultKey();
       onSharesUpdated(res.recoveryShares);
       onStatus(
-        `Rotated Vault Key to epoch v${res.epoch} (${res.rewrappedRecordCount} DEKs re-wrapped, ${res.recipientCount} recipients, 3 fresh Custodian RecoveryShares issued).`,
+        isHyok
+          ? `Rotated HYOK Vault Key to epoch v${res.epoch} via KeyAccessService (${res.rewrappedRecordCount} DEKs re-wrapped).`
+          : `Rotated Vault Key to epoch v${res.epoch} (${res.rewrappedRecordCount} DEKs re-wrapped, ${res.recipientCount} recipients, 3 fresh Custodian RecoveryShares issued).`,
         'success',
       );
       onMutated();
@@ -326,13 +409,15 @@ export function RoleKeyManagementPanel({
                     <div className="row">
                       {m.active && m.roleCapability === 'RecordHolder' && (
                         <>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleGrantVaultKey(m.id)}
-                          >
-                            Grant Vault Key
-                          </button>
+                          {!isHyok && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleGrantVaultKey(m.id)}
+                            >
+                              Grant Vault Key
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={busy}
@@ -371,7 +456,68 @@ export function RoleKeyManagementPanel({
       </div>
 
       <div className="card stack">
-        <h2 style={{ margin: 0 }}>Vault Key Rotation, Custodian Recovery &amp; Shredding</h2>
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <h2 style={{ margin: 0 }}>
+            {isHyok
+              ? 'HYOK TenantMasterKey, Vault Rotation & Shredding'
+              : 'Vault Key Rotation, Custodian Recovery & Shredding'}
+          </h2>
+          <span className={`badge ${isHyok ? 'ok' : ''}`}>
+            {isHyok ? 'HYOK: KeyAccessService' : 'Client Asymmetric + Shamir'}
+          </span>
+        </div>
+
+        {isHyok && (
+          <div className="record-card stack">
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: '0.95rem' }}>
+                TenantMasterKey Kill-Switch (KeyAccessService)
+              </h3>
+              {kmsStatus ? (
+                <span className={`badge ${kmsStatus.enabled ? 'ok' : 'err'}`}>
+                  {kmsStatus.enabled ? 'TenantMasterKey Enabled' : 'TenantMasterKey Disabled'}
+                </span>
+              ) : (
+                <span className="badge warn">Status Unavailable</span>
+              )}
+            </div>
+            <p className="subtitle" style={{ margin: 0 }}>
+              Disabling the TenantMasterKey blocks all HealthRecord decryption immediately without
+              touching the vendor database. Custodian RecoveryShares are omitted in HYOK mode so
+              this kill-switch is absolute.
+            </p>
+            {kmsKeyUri && (
+              <div className="mono" style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                Key URI: {kmsKeyUri}
+                {kmsStatus ? ` · Backend: ${kmsStatus.backendKind} (${kmsStatus.algorithm})` : ''}
+              </div>
+            )}
+            {kmsStatusError && (
+              <div className="banner error" style={{ margin: 0 }}>
+                {kmsStatusError}
+              </div>
+            )}
+            <div className="row">
+              <button
+                type="button"
+                className={kmsStatus?.enabled === false ? 'primary' : 'danger'}
+                disabled={busy || !kmsKeyUri}
+                onClick={() => void handleToggleKillSwitch()}
+              >
+                {kmsStatus?.enabled === false
+                  ? 'Re-enable TenantMasterKey (Kill-Switch)'
+                  : 'Disable TenantMasterKey (Kill-Switch)'}
+              </button>
+              <button
+                type="button"
+                disabled={busy || !kmsKeyUri}
+                onClick={() => void refreshKmsStatus()}
+              >
+                Refresh Key Status
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="record-card stack">
           <div className="row" style={{ justifyContent: 'space-between' }}>
@@ -386,8 +532,9 @@ export function RoleKeyManagementPanel({
             )}
           </div>
           <p className="subtitle" style={{ margin: 0 }}>
-            Generates Vault Key epoch v+1 client-side, wraps for active RecordHolders + new recovery
-            slot, and re-wraps all non-shredded DEKs.
+            {isHyok
+              ? 'Generates Vault Key epoch v+1 client-side, wraps it under the TenantMasterKey via KeyAccessService, and re-wraps all non-shredded DEKs for forward secrecy.'
+              : 'Generates Vault Key epoch v+1 client-side, wraps for active RecordHolders + new recovery slot, and re-wraps all non-shredded DEKs.'}
           </p>
           <div>
             <button
@@ -401,95 +548,100 @@ export function RoleKeyManagementPanel({
           </div>
         </div>
 
-        <form onSubmit={(e) => void handleCustodianRecovery(e)} className="record-card stack">
-          <h3 style={{ margin: 0, fontSize: '0.95rem' }}>
-            2-of-3 Custodian Shamir Recovery (TenantAdmin or RecordHolder)
-          </h3>
-          {knownShares.length > 0 && (
-            <div className="stack">
-              <div style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>
-                Current Tenant Custodian RecoveryShares (click to pre-fill any 2-of-3 pair):
+        {!isHyok && (
+          <form onSubmit={(e) => void handleCustodianRecovery(e)} className="record-card stack">
+            <h3 style={{ margin: 0, fontSize: '0.95rem' }}>
+              2-of-3 Custodian Shamir Recovery (TenantAdmin or RecordHolder)
+            </h3>
+            {knownShares.length > 0 && (
+              <div className="stack">
+                <div style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>
+                  Current Tenant Custodian RecoveryShares (click to pre-fill any 2-of-3 pair):
+                </div>
+                <div className="row">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShareA(knownShares[0] ?? '');
+                      setShareB(knownShares[1] ?? '');
+                    }}
+                  >
+                    Use Shares 1 &amp; 2
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShareA(knownShares[0] ?? '');
+                      setShareB(knownShares[2] ?? '');
+                    }}
+                  >
+                    Use Shares 1 &amp; 3
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShareA(knownShares[1] ?? '');
+                      setShareB(knownShares[2] ?? '');
+                    }}
+                  >
+                    Use Shares 2 &amp; 3
+                  </button>
+                </div>
               </div>
-              <div className="row">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShareA(knownShares[0] ?? '');
-                    setShareB(knownShares[1] ?? '');
-                  }}
-                >
-                  Use Shares 1 &amp; 2
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShareA(knownShares[0] ?? '');
-                    setShareB(knownShares[2] ?? '');
-                  }}
-                >
-                  Use Shares 1 &amp; 3
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShareA(knownShares[1] ?? '');
-                    setShareB(knownShares[2] ?? '');
-                  }}
-                >
-                  Use Shares 2 &amp; 3
-                </button>
-              </div>
-            </div>
-          )}
+            )}
 
-          <div className="field">
-            <label htmlFor="share-a">Custodian Share A</label>
-            <input
-              id="share-a"
-              className="mono"
-              value={shareA}
-              onChange={(e) => setShareA(e.target.value)}
-              placeholder="v1:1:..."
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="share-b">Custodian Share B (leave blank to test 1-share failure)</label>
-            <input
-              id="share-b"
-              className="mono"
-              value={shareB}
-              onChange={(e) => setShareB(e.target.value)}
-              placeholder="v1:2:..."
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="recovery-target">Target Active RecordHolder</label>
-            <select
-              id="recovery-target"
-              value={recoveryTargetId}
-              onChange={(e) => setRecoveryTargetId(e.target.value)}
-            >
-              {activeRecordHolders.map((h) => (
-                <option key={h.id} value={h.id}>
-                  {h.email}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <button type="submit" className="primary" disabled={busy || !recoveryTargetId}>
-              Reconstruct &amp; Recover Vault Key
-            </button>
-          </div>
-        </form>
+            <div className="field">
+              <label htmlFor="share-a">Custodian Share A</label>
+              <input
+                id="share-a"
+                className="mono"
+                value={shareA}
+                onChange={(e) => setShareA(e.target.value)}
+                placeholder="v1:1:..."
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="share-b">
+                Custodian Share B (leave blank to test 1-share failure)
+              </label>
+              <input
+                id="share-b"
+                className="mono"
+                value={shareB}
+                onChange={(e) => setShareB(e.target.value)}
+                placeholder="v1:2:..."
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="recovery-target">Target Active RecordHolder</label>
+              <select
+                id="recovery-target"
+                value={recoveryTargetId}
+                onChange={(e) => setRecoveryTargetId(e.target.value)}
+              >
+                {activeRecordHolders.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.email}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <button type="submit" className="primary" disabled={busy || !recoveryTargetId}>
+                Reconstruct &amp; Recover Vault Key
+              </button>
+            </div>
+          </form>
+        )}
 
         <div className="record-card stack">
           <h3 style={{ margin: 0, fontSize: '0.95rem', color: 'var(--danger)' }}>
             Full-Tenant CryptoShredding (TenantAdmin)
           </h3>
           <p className="subtitle" style={{ margin: 0 }}>
-            Permanently destroys all wrapped Vault Keys (including the Custodian recovery slot) and
-            all wrapped DEKs for this Tenant while keeping AuditEntries verifiable.
+            {isHyok
+              ? 'Permanently destroys the vendor-stored KMS Vault Key slot and all wrapped DEKs for this Tenant without contacting Azure Key Vault, while keeping AuditEntries verifiable.'
+              : 'Permanently destroys all wrapped Vault Keys (including the Custodian recovery slot) and all wrapped DEKs for this Tenant while keeping AuditEntries verifiable.'}
           </p>
           <div>
             <button

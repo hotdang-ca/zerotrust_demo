@@ -113,6 +113,8 @@ export interface ZeroTrustClientOptions {
   keyProvider?: KeyWrappingProvider;
   kmsKeyProvider?: TenantKmsKeyProvider;
   tenantIdpToken?: TenantIdpTokenSource;
+  /** Optional browser/dev proxy URL (e.g. '/kms') overriding the server-reported kmsEndpoint. */
+  kmsEndpointOverride?: string;
 }
 
 function isKeyWrappingProvider(
@@ -125,6 +127,7 @@ export class ZeroTrustClient {
   private readonly keyProvider: KeyWrappingProvider;
   private readonly kmsKeyProvider: TenantKmsKeyProvider;
   private readonly tenantIdpToken?: TenantIdpTokenSource;
+  private readonly kmsEndpointOverride?: string;
 
   constructor(
     public readonly baseUrl: string,
@@ -139,6 +142,7 @@ export class ZeroTrustClient {
       this.keyProvider = keyProviderOrOptions.keyProvider ?? new ClientAsymmetricKeyProvider();
       this.kmsKeyProvider = keyProviderOrOptions.kmsKeyProvider ?? new TenantKmsKeyProvider();
       this.tenantIdpToken = keyProviderOrOptions.tenantIdpToken;
+      this.kmsEndpointOverride = keyProviderOrOptions.kmsEndpointOverride;
     }
   }
 
@@ -317,12 +321,13 @@ export class ZeroTrustClient {
     });
 
     if (resp.keyProviderKind === 'tenant-kms') {
-      if (!resp.kmsEndpoint) {
+      const kmsEndpoint = this.kmsEndpointOverride ?? resp.kmsEndpoint;
+      if (!kmsEndpoint) {
         throw new Error('Server returned tenant-kms vault slot without kmsEndpoint');
       }
       const tenantIdpToken = await this.resolveTenantIdpToken();
       return this.kmsKeyProvider.unwrapVaultKey(resp.wrappedVaultBundle, {
-        kmsEndpoint: resp.kmsEndpoint,
+        kmsEndpoint,
         tenantId: this.session.member.tenantId,
         tenantIdpToken,
       });
@@ -436,7 +441,8 @@ export class ZeroTrustClient {
     let recoveryShares: RecoveryShare[];
 
     if (context.keyProviderKind === 'tenant-kms') {
-      if (!context.kmsEndpoint || !context.kmsKeyUri) {
+      const kmsEndpoint = this.kmsEndpointOverride ?? context.kmsEndpoint;
+      if (!kmsEndpoint || !context.kmsKeyUri) {
         throw new Error(
           'Server returned tenant-kms rotation context without kmsEndpoint or kmsKeyUri',
         );
@@ -444,7 +450,7 @@ export class ZeroTrustClient {
 
       const tenantIdpToken = await this.resolveTenantIdpToken();
       const kmsWrappedVaultBundle = await this.kmsKeyProvider.wrapVaultKey(nextBundle, {
-        kmsEndpoint: context.kmsEndpoint,
+        kmsEndpoint,
         keyUri: context.kmsKeyUri,
         tenantId: this.session.member.tenantId,
         tenantIdpToken,

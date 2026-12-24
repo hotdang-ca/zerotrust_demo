@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildKeyAccessApp, type KeyAccessServiceOptions } from './app.js';
@@ -115,7 +116,13 @@ export function resolveDefaultKeyUriFromEnv(
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const currentDir = dirname(fileURLToPath(import.meta.url));
-  const defaultStatePath = resolve(currentDir, '../../../.zerotrust-data/local-kms-state.json');
+  const repoRoot = resolve(currentDir, '../../..');
+  const envFile = resolve(repoRoot, '.env');
+  if (existsSync(envFile) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(envFile);
+  }
+
+  const defaultStatePath = resolve(repoRoot, '.zerotrust-data/local-kms-state.json');
   const port = Number.parseInt(process.env.KMS_PORT ?? '3002', 10);
   const tenantIdpSecret =
     process.env.TENANT_IDP_JWT_SECRET ?? 'dev-tenant-idp-secret-separate-from-vendor';
